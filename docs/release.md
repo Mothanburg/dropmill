@@ -2,7 +2,7 @@
 
 DropMill uses two GitHub Actions workflows:
 
-- **[CI](https://github.com/Mothanburg/dropmill/actions/workflows/ci.yml)**: Runs on pull requests and pushes to `main`. Executes formatting, strict Clippy, i18n parity, `cargo-deny` audit, three-platform test matrices (with FFmpeg media tests and offscreen GUI screenshots on Linux), release builds, and slim portable archive smoke verification.
+- **[CI](https://github.com/Mothanburg/dropmill/actions/workflows/ci.yml)**: Runs on pull requests and pushes to `main`. Executes formatting, strict Clippy, i18n parity, `cargo-deny` audit, and three-platform test matrices (with FFmpeg media tests and offscreen GUI screenshots on Linux), plus release builds and slim portable archive smoke verification on `main` pushes and manual dispatches.
 - **[Release](https://github.com/Mothanburg/dropmill/actions/workflows/release.yml)**: Runs on `v*` tags. Builds verified portable archives across all three platforms, generates `SHA256SUMS`, extracts the matching release notes from `CHANGELOG.md`, and creates a **draft GitHub Release** for maintainer review.
 
 | Platform Artifact | Rust Target | Archive Contents |

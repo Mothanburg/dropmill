@@ -4,7 +4,6 @@ use serde::Serialize;
 use std::{
     cmp::Ordering,
     collections::HashSet,
-    fs,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -98,10 +97,10 @@ pub(crate) fn key(path: &Path) -> PathBuf {
         path.to_owned()
     }
 }
-fn skip_link(meta: &fs::Metadata) -> bool {
+fn skip_link(meta: &walkdir::Metadata) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
+        use walkdir::os::windows::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {
             return true;
         }

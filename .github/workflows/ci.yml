@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Linux desktop headers
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
@@ -69,7 +69,7 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Linux desktop and media dependencies
@@ -92,23 +92,32 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup override set stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --features test-support --locked
+      - name: Run workspace test suite
+        id: test
+        run: cargo test --workspace --features test-support --locked
       - name: Upload offscreen GUI screenshots
         if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gui-screenshots
           path: ${{ runner.temp }}/screenshots/*.png
-          if-no-files-found: error
-      - run: cargo build --workspace --release --locked
-      - uses: actions/setup-python@v5
+          if-no-files-found: ${{ steps.test.outcome == 'success' && 'error' || 'ignore' }}
+      - name: Build release binaries
+        if: github.event_name != 'pull_request'
+        run: cargo build --workspace --release --locked
+      - name: Set up Python
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Package and smoke-test portable archive
+        if: github.event_name != 'pull_request'
         env:
           DROPMILL_BUILD_TARGET: ${{ matrix.target }}
         run: python packaging/package.py
-      - uses: actions/upload-artifact@v4
+      - name: Upload portable archive
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
         with:
           name: DropMill-${{ matrix.platform }}
           compression-level: 0
