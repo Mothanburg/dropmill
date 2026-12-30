@@ -101,7 +101,7 @@ jobs:
           path: ${{ runner.temp }}/screenshots/*.png
           if-no-files-found: error
       - run: cargo build --workspace --release --locked
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Package and smoke-test portable archive
