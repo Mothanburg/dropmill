@@ -1,5 +1,7 @@
 # Adding a New Tool
 
+DropMill is designed as a general-purpose workbench for any local file-processing task that fits **Map** (1 input → 1 output, parallelized per file) or **Reduce** (N ordered inputs → 1 combined output)—including documents, archives, images, audio, video, or structured text/data conversions. `dropmill-core`, `dropmill-cli`, and `dropmill-gui` are tool-agnostic, and `dropmill-media` / FFmpeg is optional.
+
 Use `crates/dropmill-tools/src/image_to_pdf.rs` as the reference **Reduce** tool, `crates/dropmill-tools/src/video_to_webp.rs` as the reference **Map** tool, and `crates/dropmill-tools/src/examples.rs` for minimal non-media test fixtures.
 
 1. **Define the tool module**: Create a `snake_case` module under `crates/dropmill-tools/src/`, define `pub const MY_TOOL: Tool = Tool(&Definition { ... })` with a unique `kebab-case` `id`, and register it in `TOOLS` in `crates/dropmill-tools/src/lib.rs`.

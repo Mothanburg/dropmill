@@ -27,4 +27,4 @@ If `cargo-deny` is installed locally, run `cargo deny check` to verify advisorie
 
 ## Packaging
 
-`python3 packaging/package.py` produces a slim portable archive under `dist/` containing only the release binaries (`dropmill`, `dropmill-gui` / `DropMill.app`), `LICENSE`, `README.md`, `README_zh.md`, and a single deduplicated `THIRD-PARTY-NOTICES.txt` generated from the runtime dependency graph.
+`python3 packaging/package.py` produces a slim portable archive under `dist/` containing only the release binaries (`dropmill`, `dropmill-gui` / `DropMill.app`), `LICENSE`, and a single deduplicated `THIRD-PARTY-NOTICES.txt` generated from the runtime dependency graph.

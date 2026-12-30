@@ -118,8 +118,6 @@ def verify(archive, name, release, version, gui_path, cli_path):
             gui_path,
             cli_path,
             Path("LICENSE"),
-            Path("README.md"),
-            Path("README_zh.md"),
             Path("THIRD-PARTY-NOTICES.txt"),
         ):
             target = root / path
@@ -166,8 +164,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / name
         dest.mkdir()
-        for filename in ("README.md", "README_zh.md", "LICENSE"):
-            shutil.copy2(ROOT / filename, dest)
+        shutil.copy2(ROOT / "LICENSE", dest)
         write_third_party_notices(metadata, dest)
 
         suffix = ".exe" if os.name == "nt" else ""

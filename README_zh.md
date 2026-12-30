@@ -6,13 +6,13 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-087f72.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024%20%28MSRV%201.88%29-orange.svg)](rust-toolchain.toml)
 
-跨平台本地批量文件处理桌面应用与命令行工具，基于 **Rust**、**GPUI** 和 **FFmpeg** 构建。通过多标签拖放工作区将日常媒体处理按 **Map（逐个处理）** 与 **Reduce（合成处理）** 两类抽象封装，桌面端与命令行共享同一套参数校验、推荐算法与执行引擎。
+可扩展的本地跨平台 **Map / Reduce** 批量文件处理桌面工作台与命令行工具，基于 **Rust** 与 **GPUI** 构建。任何符合 **Map（逐个处理，1→1）** 或 **Reduce（合成处理，N→1）** 语义的文件工具，都可以直接接入同一套多标签拖放工作区、实时参数推算、原子安全写出与命令行执行引擎。当前内置图片转 PDF 与 FFmpeg 音视频处理工具，并持续面向更多 Map / Reduce 类工具扩展。
 
 ![DropMill 工作区界面](assets/screenshot-workspace.png)
 
 ## 核心特性
 
-- **统一 Map / Reduce 抽象**：逐个处理（Map）支持并行执行与单项重试；合成处理（Reduce）按列表顺序生成单一产物。
+- **可扩展的 Map / Reduce 架构**：所有工具统一抽象为 **Map**（逐个处理，并行执行且支持单项重试）或 **Reduce**（按列表顺序合成为单一产物）；核心调度、桌面壳层与 CLI 均与具体工具解耦，新工具只需在 `dropmill-tools` 注册即可复用完整界面与命令行能力。
 - **高效多标签工作区**：多任务并发执行，支持文件拖拽排序、快捷键多选、按状态筛选、双击图片预览与悬停查看完整预检信息。
 - **直觉化参数联动**：输出路径与推算参数在添加输入后直接以浅色默认值体现在输入框内，人工编辑即锁定且不受输入变动覆盖；质量预设与高级滑块（`CRF`、`量化系数`、`JPEG 质量`、`WebP 质量`）双向实时联动。
 - **安全原子写出**：同目录临时文件写入、输出完整性校验、同名自动编号（如 `book (2).pdf`）、绝不强制覆盖已有文件，取消时自动清理未提交临时文件。
@@ -20,6 +20,8 @@
 - **统一国际化**：基于 `rust-i18n` 统一管理中英文文案与错误消息，支持运行时无刷新即时切换。
 
 ## 内置工具与默认行为
+
+当前内置以下 4 个文档与媒体处理工具；任何满足 **Map（1→1）** 或 **Reduce（N→1）** 语义的新工具均可按相同方式接入，详见 [新增工具指南](docs/tools.md)。
 
 | 工具 | 命令行子命令 | 模型 | 行为与默认值 |
 |---|---|---|---|
@@ -80,8 +82,8 @@ dropmill image-to-pdf --files-from pages.txt --dry-run --json
 crates/
 ├── dropmill-i18n   # 基于 rust-i18n 的统一多语言资源（en.yml / zh-CN.yml）与一致性测试
 ├── dropmill-core   # 输入管理、自然排序、资源并发门控、取消与原子无覆盖提交
-├── dropmill-media  # EXIF 图片解码、ffprobe 解析、FFmpeg 进程管理与编码器探测
-├── dropmill-tools  # 工具注册表、参数模型、EffectiveDisplay、PlanSummary 与处理管线
+├── dropmill-media  # 可选媒体辅助层：EXIF 图片解码、ffprobe 解析、FFmpeg 进程管理与编码器探测
+├── dropmill-tools  # 可扩展 Map/Reduce 工具注册表、参数模型、EffectiveDisplay、PlanSummary 与处理管线
 ├── dropmill-cli    # Clap 命令行入口、JSON 结构化输出与信号中断处理
 └── dropmill-gui    # 模块化 GPUI 桌面端、交互边界测试与离屏截图回归套件
 ```

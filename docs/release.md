@@ -7,9 +7,9 @@ DropMill uses two GitHub Actions workflows:
 
 | Platform Artifact | Rust Target | Archive Contents |
 |---|---|---|
-| `DropMill-<ver>-x86_64-pc-windows-msvc.zip` | `x86_64-pc-windows-msvc` | `dropmill-gui.exe`, `dropmill.exe`, `LICENSE`, `README*.md`, `THIRD-PARTY-NOTICES.txt` |
-| `DropMill-<ver>-x86_64-unknown-linux-gnu.tar.gz` | `x86_64-unknown-linux-gnu` | `dropmill-gui`, `dropmill`, `LICENSE`, `README*.md`, `THIRD-PARTY-NOTICES.txt` |
-| `DropMill-<ver>-aarch64-apple-darwin.zip` | `aarch64-apple-darwin` | `DropMill.app`, `dropmill`, `LICENSE`, `README*.md`, `THIRD-PARTY-NOTICES.txt` |
+| `DropMill-<ver>-x86_64-pc-windows-msvc.zip` | `x86_64-pc-windows-msvc` | `dropmill-gui.exe`, `dropmill.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` |
+| `DropMill-<ver>-x86_64-unknown-linux-gnu.tar.gz` | `x86_64-unknown-linux-gnu` | `dropmill-gui`, `dropmill`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` |
+| `DropMill-<ver>-aarch64-apple-darwin.zip` | `aarch64-apple-darwin` | `DropMill.app`, `dropmill`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` |
 
 ## Cutting a Release
 

@@ -6,13 +6,13 @@ English | [简体中文](README_zh.md)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-087f72.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024%20%28MSRV%201.88%29-orange.svg)](rust-toolchain.toml)
 
-A fast, local, cross-platform desktop & CLI batch media toolkit built with **Rust**, **GPUI**, and **FFmpeg**. Drop files or folders into a rich multi-tab workspace to batch-process individual files (**Map**) or combine ordered lists into a single output (**Reduce**)—with identical defaults and execution logic shared between the GUI and CLI.
+An extensible, local, cross-platform desktop & CLI workbench for **Map / Reduce** batch file tools, built with **Rust** and **GPUI**. Drop files or folders into a rich multi-tab workspace to process individual files in parallel (**Map**, 1→1) or combine ordered lists into a single output (**Reduce**, N→1)—with identical defaults, live parameter inference, atomic safe outputs, and execution logic shared between the GUI and CLI. DropMill currently ships with built-in PDF and FFmpeg media tools, and any new file tool fitting Map or Reduce semantics can plug into the same shell.
 
 ![DropMill Workspace](assets/screenshot-workspace.png)
 
 ## Features
 
-- **Unified Map & Reduce Model**: Every tool is either **Map** (one output per input, parallelized with individual retry) or **Reduce** (ordered input list combined into a single output).
+- **Extensible Map & Reduce Architecture**: Every tool is modeled as **Map** (one output per input, parallelized with individual retry) or **Reduce** (an ordered input list combined into a single output). The core runner, UI workspace, and CLI are tool-agnostic—new tools register into `dropmill-tools` without modifying the shell.
 - **Rich Multi-Tab Workspace**: Run multiple tasks concurrently in tabs, reorder items by drag-and-drop or keyboard, filter by status, double-click images to preview, and inspect full planned output specs before running.
 - **Smart Live Parameters**: Output paths and derived settings automatically infer sensible defaults from your inputs directly inside the controls—manual edits stay locked across input updates, and quality presets bidirectionally sync with advanced sliders (`CRF`, `Quantizer`, `JPEG quality`, `WebP quality`).
 - **Safe Atomic Outputs**: Writes to same-directory temporary files, verifies output integrity, auto-numbers conflicting filenames (`book (2).pdf`), never overwrites existing files, and cleans up incomplete files on cancel.
@@ -20,6 +20,8 @@ A fast, local, cross-platform desktop & CLI batch media toolkit built with **Rus
 - **Bilingual UI & CLI**: Unified `rust-i18n` localization for English and Simplified Chinese with instant runtime switching.
 
 ## Built-in Tools
+
+DropMill ships with four built-in document and media tools today. Any additional file-processing task that fits **Map** (1→1) or **Reduce** (N→1) can be added via the same tool registry—see [Adding a New Tool](docs/tools.md).
 
 | Tool | CLI Subcommand | Model | Behavior & Defaults |
 |---|---|---|---|
@@ -82,8 +84,8 @@ Run `dropmill <subcommand> --help` for full option details. Exit codes: `0` succ
 crates/
 ├── dropmill-i18n   # Unified rust-i18n locale bundles (en.yml, zh-CN.yml) & parity tests
 ├── dropmill-core   # Inputs, natural sorting, resource gates, cancellation, atomic commits
-├── dropmill-media  # EXIF-aware image decoding, ffprobe parsing, FFmpeg runner & encoder probing
-├── dropmill-tools  # Tool registry, parameter model, EffectiveDisplay, PlanSummary & recipes
+├── dropmill-media  # Optional media helpers: EXIF image decoding, ffprobe, FFmpeg runner & encoder probing
+├── dropmill-tools  # Extensible Map/Reduce tool registry, parameter model, EffectiveDisplay, PlanSummary & recipes
 ├── dropmill-cli    # Clap CLI frontend with JSON output & signal handling
 └── dropmill-gui    # Modular GPUI desktop application, interactive & offscreen screenshot tests
 ```

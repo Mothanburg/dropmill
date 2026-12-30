@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Redesigned parameter controls to display blank / default / auto / muted inferred values directly inside inputs and removed the redundant bottom `hints` label box.
 - Replaced detached add-file and dropdown buttons with a unified `DropdownButton` split button and upgraded the inspector splitter to `gpui-component`'s native `resize_handle`.
 - Synchronized Light and Dark theme tokens (`button_primary*`, `slider_bar`, `ring`, `primary*`) with DropMill's teal accent palette.
-- Slimmed portable release archives in `packaging/package.py` by consolidating runtime dependency notices into a single deduplicated `THIRD-PARTY-NOTICES.txt` (reducing archive file count from ~1,049 to ~6) and enabling thin LTO in `[profile.release]`.
+- Slimmed portable release archives in `packaging/package.py` to just the release binaries, `LICENSE`, and a single deduplicated `THIRD-PARTY-NOTICES.txt` (reducing archive file count from ~1,049 to 4) and enabling thin LTO in `[profile.release]`.
 - Made `settings.json` language and appearance fields human-readable while remaining backward compatible with legacy numeric values.
 
 ### Fixed
