@@ -1,5 +1,6 @@
 use crate::{Cancel, Inputs, key};
 use anyhow::{Context, Result, bail, ensure};
+use dropmill_i18n::{t, tr};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -15,12 +16,14 @@ pub struct Destination {
     pub suffix: Option<String>,
     pub preserve: bool,
 }
+
 pub fn valid_name(s: &str) -> bool {
     !s.trim().is_empty()
         && !s.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'])
         && !s.ends_with([' ', '.'])
         && !s.chars().any(char::is_control)
 }
+
 fn label(dir: &Path) -> String {
     dir.file_name()
         .and_then(|s| s.to_str())
@@ -28,27 +31,41 @@ fn label(dir: &Path) -> String {
         .unwrap_or("merged")
         .into()
 }
+
 fn resolve(dir: &Path) -> Result<PathBuf> {
     let p = std::path::absolute(dir)?;
     let mut parent = p.as_path();
     while !parent.try_exists()? {
-        parent = parent.parent().context("无效输出目录")?;
+        parent = parent
+            .parent()
+            .with_context(|| tr("errors.invalid_output_dir"))?;
     }
-    ensure!(parent.is_dir(), "不是目录 {}", parent.display());
+    ensure!(
+        parent.is_dir(),
+        "{}",
+        t!(
+            "errors.not_a_directory",
+            path = parent.display().to_string()
+        )
+    );
     ensure!(
         !fs::metadata(parent)?.permissions().readonly() || cfg!(windows),
-        "目录只读，请改选输出目录 {}",
-        parent.display()
+        "{}",
+        t!("errors.readonly_dir", path = parent.display().to_string())
     );
     Ok(parent.canonicalize()?.join(p.strip_prefix(parent)?))
 }
+
 impl Destination {
     pub fn targets(&self, inputs: &Inputs, map: bool, ext: &str) -> Result<Vec<PathBuf>> {
-        let origin = inputs.origin.as_ref().context("没有输入文件")?;
-        ensure!(valid_name(ext), "无效格式");
+        let origin = inputs
+            .origin
+            .as_ref()
+            .with_context(|| tr("errors.no_inputs"))?;
+        ensure!(valid_name(ext), "{}", tr("errors.invalid_format"));
         if !map {
             let name = self.name.clone().unwrap_or_else(|| label(origin));
-            ensure!(valid_name(&name), "文件名无效");
+            ensure!(valid_name(&name), "{}", tr("errors.invalid_filename"));
             return Ok(vec![
                 resolve(self.dir.as_ref().unwrap_or(origin))?.join(format!("{name}.{ext}")),
             ]);
@@ -59,11 +76,13 @@ impl Destination {
                 .unwrap_or(if self.dir.is_some() { "" } else { "_processed" });
         ensure!(
             valid_name(suffix) || (self.dir.is_some() && suffix.is_empty()),
-            "源文件旁需要有效的非空后缀"
+            "{}",
+            tr("errors.suffix_required_beside")
         );
         ensure!(
             !self.preserve || self.dir.is_some(),
-            "保留目录结构需要指定输出目录"
+            "{}",
+            tr("errors.preserve_requires_dir")
         );
         let mut roots = HashMap::new();
         let mut labels = HashSet::new();
@@ -74,7 +93,7 @@ impl Destination {
                 let mut n = 2;
                 while !labels.insert(s.to_lowercase()) {
                     s = format!("{name} ({n})");
-                    n += 1
+                    n += 1;
                 }
                 s
             });
@@ -88,7 +107,7 @@ impl Destination {
                 let mut dir = self.dir.clone().unwrap_or_else(|| parent.into());
                 if self.preserve {
                     if roots.len() > 1 {
-                        dir.push(&roots[&f.source])
+                        dir.push(&roots[&f.source]);
                     }
                     dir.push(parent.strip_prefix(&f.source)?);
                 }
@@ -98,8 +117,11 @@ impl Destination {
                 let path = resolve(&dir)?.join(name);
                 ensure!(
                     !sources.contains(&key(&path)),
-                    "输出与输入重合，请修改后缀或目录 {}",
-                    path.display()
+                    "{}",
+                    t!(
+                        "errors.output_overlaps_input",
+                        path = path.display().to_string()
+                    )
                 );
                 Ok(path)
             })
@@ -108,13 +130,20 @@ impl Destination {
 }
 
 static ACTIVE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
 fn allocate(base: &Path, used: &mut HashSet<PathBuf>) -> Result<PathBuf> {
     for n in 1u64.. {
         let mut path = base.to_owned();
         if n > 1 {
-            let mut s = base.file_stem().context("无效输出名称")?.to_owned();
+            let mut s = base
+                .file_stem()
+                .with_context(|| tr("errors.invalid_output_name"))?
+                .to_owned();
             s.push(format!(" ({n})."));
-            s.push(base.extension().context("缺少扩展名")?);
+            s.push(
+                base.extension()
+                    .with_context(|| tr("errors.missing_extension"))?,
+            );
             path.set_file_name(s);
         }
         match fs::symlink_metadata(&path) {
@@ -128,19 +157,23 @@ fn allocate(base: &Path, used: &mut HashSet<PathBuf>) -> Result<PathBuf> {
     }
     unreachable!()
 }
+
 pub fn preview(bases: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut used = ACTIVE.lock().unwrap().clone();
     bases.iter().map(|b| allocate(b, &mut used)).collect()
 }
+
 pub struct Reservation {
     base: PathBuf,
     pub path: PathBuf,
 }
+
 impl Drop for Reservation {
     fn drop(&mut self) {
         ACTIVE.lock().unwrap().remove(&key(&self.path));
     }
 }
+
 impl Reservation {
     pub fn reserve(bases: &[PathBuf]) -> Result<Vec<Self>> {
         let mut active = ACTIVE.lock().unwrap();
@@ -157,6 +190,7 @@ impl Reservation {
             .map(|(base, path)| Self { base, path })
             .collect())
     }
+
     pub fn temporary(&self) -> Result<NamedTempFile> {
         let parent = self.path.parent().unwrap();
         fs::create_dir_all(parent)?;
@@ -167,10 +201,20 @@ impl Reservation {
                 self.path.extension().unwrap().to_string_lossy()
             ))
             .tempfile_in(parent)
-            .with_context(|| format!("无法写入，请改选输出目录 {}", parent.display()))
+            .with_context(|| {
+                t!(
+                    "errors.cannot_write_dir",
+                    path = parent.display().to_string()
+                )
+            })
     }
+
     pub fn commit(&mut self, mut file: NamedTempFile, cancel: &Cancel) -> Result<PathBuf> {
-        ensure!(file.as_file().metadata()?.len() > 0, "空输出");
+        ensure!(
+            file.as_file().metadata()?.len() > 0,
+            "{}",
+            tr("errors.empty_output")
+        );
         file.as_file().sync_all()?;
         loop {
             cancel.check()?;
@@ -183,7 +227,14 @@ impl Reservation {
                     active.remove(&key(&self.path));
                     self.path = next;
                 }
-                Err(e) => bail!("提交 {} 失败 {e}", self.path.display()),
+                Err(e) => bail!(
+                    "{}",
+                    t!(
+                        "errors.commit_failed",
+                        path = self.path.display().to_string(),
+                        error = e.to_string()
+                    )
+                ),
             }
         }
     }

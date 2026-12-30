@@ -1,7 +1,10 @@
 use super::*;
+use anyhow::Context;
+use dropmill_i18n::{t, tr};
 use dropmill_media::run;
 use std::fs;
 use video::*;
+
 impl ExecutionPlan {
     pub(super) fn merge(
         &self,
@@ -36,7 +39,7 @@ impl ExecutionPlan {
             }
             v.format.mux(&mut cmd, v.codec);
             cmd.arg(path);
-            run(cmd, task, None, None).context("合并失败")?;
+            run(cmd, task, None, None).with_context(|| tr("errors.concat_failed"))?;
         }
         task.phase(None, Phase::Verifying);
         let m = self.media.probe(path, task, None)?;
@@ -46,7 +49,8 @@ impl ExecutionPlan {
                 && m.audio == v.audio
                 && m.codec == v.codec.stream
                 && (!v.audio || m.audio_codec.as_deref() == Some(v.format.audio)),
-            "合并视频流、画布或音轨不符"
+            "{}",
+            tr("errors.concat_mismatch")
         );
         let expected: Option<f64> = self
             .items
@@ -57,8 +61,13 @@ impl ExecutionPlan {
             let tolerance = (self.items.len() as f64 * (0.12 + 1. / first.fps.unwrap())).max(0.5);
             ensure!(
                 (a - b).abs() <= tolerance,
-                "时长异常，预期 {a:.2}s 实际 {b:.2}s"
-            )
+                "{}",
+                t!(
+                    "errors.duration_mismatch",
+                    expected = format!("{a:.2}"),
+                    actual = format!("{b:.2}")
+                )
+            );
         }
         Ok(())
     }
@@ -71,6 +80,7 @@ struct Concat {
     size: Size,
     rate: Rate,
 }
+
 impl Recipe for Concat {
     fn plan(&self, p: &mut ExecutionPlan, t: &Task) -> Result<()> {
         self.video.prepare(p, t)?;
@@ -134,15 +144,15 @@ impl Recipe for Concat {
                 }
             }
         }
-        p.hints.extend([
-            Hint(Label("画布", "Canvas"), format!("{w} × {h} · {fps:.2} fps")),
-            Hint(
-                Label("补边 / 静音", "Padded / silent"),
-                format!("{pad} / {silence}"),
-            ),
-        ]);
+        p.summary.canvas_width = Some(w);
+        p.summary.canvas_height = Some(h);
+        p.summary.canvas_fps = Some(fps);
+        p.summary.padded = pad;
+        p.summary.silent = silence;
+        p.summary.concat_horizontal = Some(horizontal);
         Ok(())
     }
+
     fn execute(
         &self,
         p: &ExecutionPlan,
@@ -157,15 +167,14 @@ impl Recipe for Concat {
         })
     }
 }
+
 use Column::{Codec as CodecColumn, Duration, Fps, Name, Number, OutputSize, Resolution};
+
 pub const VIDEO_CONCAT: Tool = Tool(&Definition {
     id: "video-concat",
-    title: Label("视频合并", "Join videos"),
-    description: Label(
-        "统一画布与音轨，连续播放",
-        "Match canvas and audio across clips",
-    ),
-    action: Label("合并视频", "Join videos"),
+    title_key: "tools.video_concat.title",
+    description_key: "tools.video_concat.description",
+    action_key: "tools.video_concat.action",
     icon: "layers",
     model: ExecutionModel::Reduce,
     category: Category::Video,
@@ -174,17 +183,16 @@ pub const VIDEO_CONCAT: Tool = Tool(&Definition {
     parameter_spec: &[
         FORMAT,
         codec("h264"),
-        Parameter::new("size", "画布短边", "Canvas edge", Kind::Size, "auto"),
+        Parameter::new("size", "params.canvas_edge", Kind::Size, "auto"),
         QUALITY,
         Parameter::new(
             "orientation",
-            "方向",
-            "Orientation",
+            "params.orientation",
             Kind::Choice(&["auto", "portrait", "landscape"]),
             "auto",
         )
         .advanced(),
-        Parameter::new("fps", "帧率", "Frame rate", Kind::Fps(false), "auto").advanced(),
+        Parameter::new("fps", "params.fps", Kind::Fps(false), "auto").advanced(),
         AUDIO,
         ENCODER,
         SPEED,

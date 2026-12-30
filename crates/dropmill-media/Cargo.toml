@@ -2,15 +2,23 @@
 name = "dropmill-media"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "DropMill 图片解码与 FFmpeg 媒体处理"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Image decoding, FFmpeg/ffprobe probing, and encoder discovery for DropMill"
 publish = false
 
 [dependencies]
+anyhow.workspace = true
 dropmill-core = { path = "../dropmill-core" }
+dropmill-i18n.workspace = true
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-anyhow.workspace = true
-image.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,11 +1,14 @@
 use super::*;
+use dropmill_i18n::tr;
 use video::*;
+
 #[derive(Debug)]
 struct Compress {
     video: VideoOptions,
     size: Size,
     rate: Rate,
 }
+
 impl Recipe for Compress {
     fn plan(&self, p: &mut ExecutionPlan, t: &Task) -> Result<()> {
         self.video.prepare(p, t)?;
@@ -16,7 +19,7 @@ impl Recipe for Compress {
                 match self.size {
                     Size::Pixels(n) => n,
                     Size::Original => u32::MAX,
-                    _ => 720,
+                    Size::Auto => 720,
                 },
                 false,
             );
@@ -26,15 +29,9 @@ impl Recipe for Compress {
             };
             self.video.configure(item, &p.encoder);
         }
-        if matches!(self.size, Size::Auto) {
-            p.hints.push(Hint(
-                Label("默认短边上限", "Default edge cap"),
-                "720 px".into(),
-            ));
-        }
-        dimensions(p);
         Ok(())
     }
+
     fn execute(
         &self,
         p: &ExecutionPlan,
@@ -54,20 +51,20 @@ impl Recipe for Compress {
                 && m.audio == (self.video.audio && item.source.info.as_ref().unwrap().audio)
                 && m.codec == self.video.codec.stream
                 && (!m.audio || m.audio_codec.as_deref() == Some(self.video.format.audio)),
-            "Unexpected output dimensions, codec or audio"
+            "{}",
+            tr("errors.unexpected_video_output")
         );
         Ok(())
     }
 }
+
 use Column::{Bytes, Duration, Fps, Name, OutputSize, Resolution};
+
 pub const VIDEO_COMPRESS: Tool = Tool(&Definition {
     id: "video-compress",
-    title: Label("视频压缩", "Compress videos"),
-    description: Label(
-        "批量调整编码与尺寸",
-        "Resize and re-encode individual videos",
-    ),
-    action: Label("压缩视频", "Compress"),
+    title_key: "tools.video_compress.title",
+    description_key: "tools.video_compress.description",
+    action_key: "tools.video_compress.action",
     icon: "minimize",
     model: ExecutionModel::Map,
     category: Category::Video,
@@ -76,9 +73,9 @@ pub const VIDEO_COMPRESS: Tool = Tool(&Definition {
     parameter_spec: &[
         FORMAT,
         codec("h265"),
-        Parameter::new("size", "短边上限", "Shortest edge", Kind::Size, "auto"),
+        Parameter::new("size", "params.shortest_edge", Kind::Size, "auto"),
         QUALITY,
-        Parameter::new("fps", "帧率", "Frame rate", Kind::Fps(true), "original").advanced(),
+        Parameter::new("fps", "params.fps", Kind::Fps(true), "original").advanced(),
         AUDIO,
         ENCODER,
         SPEED,

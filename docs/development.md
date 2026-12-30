@@ -1,39 +1,30 @@
-# 开发与验收
+# Development & Verification Guide
 
-## 代码结构
+## Workspace Architecture
 
-- `dropmill-core` 管理输入、来源目录、输出预览、任务事件、资源等待队列和取消信号。它不依赖媒体或界面。
-- `dropmill-media` 处理图片解码、ffprobe、FFmpeg、试编码和进程生命周期。
-- `dropmill-tools` 提供静态注册表、强类型参数、推荐算法和执行计划。`plan` 只做预检与预览。`execute` 再次分配和登记路径，使用同目录临时文件及禁止替换的提交操作。计划的输出是预览，结果的输出才是实际路径。
-- `dropmill-gui` 按任务持有输入、设置、探测缓存、列表行及后台消息接收器。GPUI 主线程处理交互与渲染。探测、计划与运行在后台线程进行。Map 重试保留完整批次的来源目录映射。
-- `dropmill-cli` 将 clap 参数转换为相同的 Settings。命令行不初始化 GPUI。
+- `dropmill-i18n`: Unified `rust-i18n` localization bundles (`locales/en.yml`, `locales/zh-CN.yml`), `Language` preference parsing (with legacy numeric compatibility), cross-crate `t!` / `tr` helpers, and automated key + placeholder parity tests.
+- `dropmill-core`: Input discovery, natural sorting, resource gates (`PROBES`, `IMAGES`, `VIDEO`, `HARDWARE`), cancellation, and atomic no-clobber output reservation & commit. Independent of media or UI crates.
+- `dropmill-media`: EXIF-aware image decoding, `ffprobe` parsing, FFmpeg process execution with cancellation/progress streaming, and hardware/software encoder trial discovery.
+- `dropmill-tools`: Static tool registry, strong parameter validation, single-source-of-truth `EffectiveDisplay` / `PlanSummary` / `effective_quality_preset` APIs, and Map/Reduce execution recipes.
+- `dropmill-cli`: Clap CLI frontend converting arguments into the exact same `Settings` and `ExecutionPlan` used by the desktop app, without initializing GPUI.
+- `dropmill-gui`: Modular GPUI desktop application (`app`, `theme`, `settings`, `state/`, `ui/`, `tests/`) with interactive behavioral tests and Linux headless offscreen screenshot regression tests.
 
-## 注册表与任务
-
-参阅 [新增工具指南](tools.md)。生产工具和测试工具共用注册与执行流程。命令行的子命令和参数由定义生成，GUI 也从相同定义获取显示名、表格列和表单。
-
-应用状态分为全局设置与任务集合、任务文档、后台执行器、表格、属性栏和结果。文件 ID 只在进程内使用，保留原始导入顺序。每次重算检查文件大小和修改时间，按 ID 复用探测结果，变更文件和失败项重新探测。后台消息通过容量为一的唤醒通道按帧合并。执行时使用独立的计划快照。单项结果只属于 Map，Reduce 的提交结果存放于任务报告。
-
-## 本地回归
+## Local Quality Gate
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --features test-support --all-targets --locked -- -D warnings
-DROPMILL_MEDIA_TESTS=1 DROPMILL_SCREENSHOTS=target/screenshots cargo test --workspace --features test-support --locked
+cargo clippy --workspace --all-targets --features test-support --locked -- -D warnings
+DROPMILL_MEDIA_TESTS=1 DROPMILL_SCREENSHOTS="$PWD/target/screenshots" \
+  cargo test --workspace --features test-support --locked
 ```
 
-媒体测试需要 PATH 下的 ffmpeg、ffprobe 以及 libx264、libx265、WebP、AAC、libmp3lame、MPEG-4、FLAC、lavfi。测试生成短视频和临时图片，不下载样本。未设置环境变量时跳过外部视频场景。GPUI 测试使用无桌面的测试窗口。CI 在 Linux 启用媒体测试，三个原生平台均运行工作区测试并打包。推送与工作区版本匹配的 v 标签并通过全部构建后将创建草稿，发布前核对二进制、源代码、许可及签名。
+If `cargo-deny` is installed locally, run `cargo deny check` to verify advisories, SPDX license compliance, and dependency bans against `deny.toml`.
 
-Linux 离屏测试使用 GPUI HeadlessAppContext、WGPU、系统字体和真实组件根视图。需要可用的 Vulkan 驱动或 Mesa 软件渲染器。建议安装 DejaVu 和 Noto CJK。截图路径相对于测试进程所在 crate，CI 使用绝对路径并上传 `gui-screenshots`。自动断言覆盖窗口像素尺寸、固定表头和等宽行、底部操作可见性、异常阻断及结果状态。审阅截图时检查长路径、深浅色对比、中文、窄窗口和 2 倍缩放。原生选择器、拖入及硬件编码仍需真机测试。
+### Media & Headless GUI Tests
 
-## 真机验收记录方法
+- **Media tests** require `ffmpeg` and `ffprobe` on `PATH` with `libx264`, `libx265`, `libwebp_anim`/`libwebp`, `aac`, `libmp3lame`, `mpeg4`, `flac`, and `lavfi`. Tests synthesize tiny local fixtures—no external downloads.
+- **Linux offscreen GUI tests** use `gpui_kit::HeadlessAppContext`, WGPU (Vulkan or Mesa `llvmpipe`), and system fonts (`DejaVu Sans` / `Noto CJK`). Interactive tests cover keyboard navigation, continuous slider dragging, bidirectional quality preset sync, the 4-state parameter lifecycle, left-aligned disclosure layout, inspector toggle visibility, splitter resizing, tooltip safety, live EN↔ZH switching, and 10,000-item batch handling.
 
-| 场景 | 操作与目标 |
-|---|---|
-| Windows x64 启动 | Release 首次冷启动单独记录。再重复启动十次，测量进程启动至首页接受键盘输入的时间，中位数目标不超过 500 ms。启动时不应出现 FFmpeg 子进程或控制台。 |
-| 响应 | Ctrl+T 至出现工具卡片、拖入 500 个本地文件至出现反馈，分别以 100 ms 为目标。1000 项以上检查滚动、过滤、调整顺序及跨标签切换。 |
-| 桌面集成 | 在 Windows、Linux、macOS 验证系统浅色和深色、高 DPI、中文和特殊字符、拖入目录、文件与目录选择器、定位源文件和打开结果。 |
-| 取消和写出 | 运行两项指向同名文件的任务，一个继续，一个取消。检查关闭任务及退出时的确认、子进程回收、临时目录清理与已完成结果。再从独立命令行抢占文件名。 |
-| 视频 | 混合旋转、可变帧率、音轨缺失等真实素材，检查顺序、画布、声画同步和时长。在各平台核对实际硬件编码器与软件回退情况。 |
+## Packaging
 
-打包脚本从 Cargo 当前目标的依赖元数据生成 THIRD-PARTY.tsv，按包复制可用的根目录许可证和 NOTICE。依赖清单可能包含构建期依赖。发布审核需要核对未附许可文本的依赖和目标平台的额外要求。macOS 包使用本机临时签名，正式签名和公证需另外配置开发者身份。
+`python3 packaging/package.py` produces a slim portable archive under `dist/` containing only the release binaries (`dropmill`, `dropmill-gui` / `DropMill.app`), `LICENSE`, `README.md`, `README_zh.md`, and a single deduplicated `THIRD-PARTY-NOTICES.txt` generated from the runtime dependency graph.

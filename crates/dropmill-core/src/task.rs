@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use dropmill_i18n::tr;
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -9,20 +10,25 @@ use std::{
     },
     time::Duration,
 };
+
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);
+
 impl Cancel {
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Release)
+        self.0.store(true, Ordering::Release);
     }
+
     pub fn stopped(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
+
     pub fn check(&self) -> Result<()> {
-        ensure!(!self.stopped(), "已取消");
+        ensure!(!self.stopped(), "{}", tr("errors.cancelled"));
         Ok(())
     }
 }
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -31,6 +37,7 @@ pub enum Status {
     Failed,
     Cancelled,
 }
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -39,18 +46,22 @@ pub enum ErrorCode {
     ProcessingFailed,
     OutputFailed,
 }
+
 impl ErrorCode {
-    pub fn label(self, zh: bool) -> &'static str {
-        use crate::Label;
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::ProbeFailed => Label("无法读取输入文件", "Cannot read input"),
-            Self::Cancelled => Label("已取消", "Cancelled"),
-            Self::ProcessingFailed => Label("处理失败", "Processing failed"),
-            Self::OutputFailed => Label("无法写入输出文件", "Cannot save output"),
+            Self::ProbeFailed => "error_code.probe_failed",
+            Self::Cancelled => "error_code.cancelled",
+            Self::ProcessingFailed => "error_code.processing_failed",
+            Self::OutputFailed => "error_code.output_failed",
         }
-        .get(zh)
+    }
+
+    pub fn label(self) -> String {
+        tr(self.label_key())
     }
 }
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Outcome {
     pub index: usize,
@@ -60,18 +71,21 @@ pub struct Outcome {
     pub message: String,
     pub error_code: Option<ErrorCode>,
 }
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Phase(Option<usize>, Phase),
     Progress(usize, f64),
     Finished(Outcome),
 }
+
 #[derive(Clone)]
 pub struct Task {
     pub id: u64,
     pub cancel: Cancel,
     sink: Arc<dyn Fn(Event) + Send + Sync>,
 }
+
 impl Task {
     pub fn new(sink: impl Fn(Event) + Send + Sync + 'static) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -81,22 +95,28 @@ impl Task {
             sink: Arc::new(sink),
         }
     }
+
     pub fn emit(&self, e: Event) {
-        (self.sink)(e)
+        (self.sink)(e);
     }
+
     pub fn phase(&self, index: Option<usize>, name: Phase) {
-        self.emit(Event::Phase(index, name))
+        self.emit(Event::Phase(index, name));
     }
 }
+
 pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(2, usize::from)
 }
+
 pub fn workers() -> usize {
     (cores() / 2).clamp(2, 6)
 }
+
 pub fn threads() -> usize {
     (cores() / workers()).clamp(1, 8)
 }
+
 pub static CPU: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers())
@@ -114,12 +134,15 @@ struct Queue {
     running: HashMap<u64, usize>,
     ticket: u64,
 }
+
 pub struct Gate {
     state: Mutex<Queue>,
     changed: Condvar,
     limit: usize,
 }
+
 pub struct Permit<'a>(&'a Gate, u64);
+
 impl Gate {
     pub fn new(limit: usize) -> Self {
         Self {
@@ -128,6 +151,7 @@ impl Gate {
             limit,
         }
     }
+
     // Prefer the task with the fewest active slots, then the oldest waiter.
     pub fn acquire(&self, task: &Task, index: Option<usize>) -> Result<Permit<'_>> {
         let mut q = self.state.lock().unwrap();
@@ -156,7 +180,7 @@ impl Gate {
             }
             if !announced {
                 task.phase(index, Phase::Waiting);
-                announced = true
+                announced = true;
             }
             q = self
                 .changed
@@ -166,6 +190,7 @@ impl Gate {
         }
     }
 }
+
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut q = self.0.state.lock().unwrap();
@@ -174,7 +199,7 @@ impl Drop for Permit<'_> {
         if *n == 0 {
             q.running.remove(&self.1);
         }
-        self.0.changed.notify_all()
+        self.0.changed.notify_all();
     }
 }
 
@@ -196,24 +221,27 @@ pub enum Phase {
     Committing,
     Failed,
 }
+
 impl Phase {
-    pub fn label(self, zh: bool) -> &'static str {
-        use Phase::*;
-        let pair = match self {
-            Idle => ("就绪", "Ready"),
-            Scanning => ("扫描文件", "Scanning"),
-            Probing => ("读取文件", "Reading"),
-            Checking => ("检测编码器", "Checking encoders"),
-            Waiting => ("等待资源", "Waiting"),
-            Rendering => ("渲染页面", "Rendering pages"),
-            Converting => ("转换中", "Converting"),
-            Normalizing => ("规范化片段", "Normalizing"),
-            Joining => ("拼接", "Joining"),
-            Writing => ("写入", "Writing"),
-            Verifying => ("校验", "Verifying"),
-            Committing => ("提交文件", "Saving"),
-            Failed => ("失败", "Failed"),
-        };
-        if zh { pair.0 } else { pair.1 }
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "phase.idle",
+            Self::Scanning => "phase.scanning",
+            Self::Probing => "phase.probing",
+            Self::Checking => "phase.checking",
+            Self::Waiting => "phase.waiting",
+            Self::Rendering => "phase.rendering",
+            Self::Converting => "phase.converting",
+            Self::Normalizing => "phase.normalizing",
+            Self::Joining => "phase.joining",
+            Self::Writing => "phase.writing",
+            Self::Verifying => "phase.verifying",
+            Self::Committing => "phase.committing",
+            Self::Failed => "phase.failed",
+        }
+    }
+
+    pub fn label(self) -> String {
+        tr(self.label_key())
     }
 }

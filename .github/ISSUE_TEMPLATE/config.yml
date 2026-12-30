@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Guides
+    url: https://github.com/Mothanburg/dropmill#readme
+    about: Read the README, CLI reference, and development guides before opening an issue.
+  - name: Security Advisories
+    url: https://github.com/Mothanburg/dropmill/security/advisories/new
+    about: Report security vulnerabilities privately.

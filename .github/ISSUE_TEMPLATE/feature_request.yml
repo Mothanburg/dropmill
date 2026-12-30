@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest a new tool, parameter, or UX improvement for DropMill
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Feature Category
+      options:
+        - New Map/Reduce Tool
+        - Desktop UI / UX Improvement
+        - CLI / Automation
+        - Media Format / Encoder Support
+        - Localization
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the workflow you want to speed up.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this work in the GUI and/or CLI?
+    validations:
+      required: true

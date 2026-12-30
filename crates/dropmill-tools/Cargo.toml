@@ -2,18 +2,26 @@
 name = "dropmill-tools"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "DropMill 图片合成 PDF、视频压缩、视频合并和 WebP 动图转换"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Tool registry, parameter model, and media processing pipelines for DropMill"
 publish = false
 
 [dependencies]
-dropmill-core = { path = "../dropmill-core" }
-dropmill-media = { path = "../dropmill-media" }
-pdf-writer.workspace = true
-image.workspace = true
-serde.workspace = true
 anyhow.workspace = true
-tempfile.workspace = true
+dropmill-core = { path = "../dropmill-core" }
+dropmill-i18n.workspace = true
+dropmill-media = { path = "../dropmill-media" }
+image.workspace = true
+pdf-writer.workspace = true
 rayon.workspace = true
+serde.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

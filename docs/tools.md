@@ -1,12 +1,12 @@
-# 新增工具
+# Adding a New Tool
 
-以 `crates/dropmill-tools/src/image_to_pdf.rs` 为合成样例，单文件处理可参考 `video_to_webp.rs`。无媒体依赖的最简样例在 `examples.rs`，仅参与测试。
+Use `crates/dropmill-tools/src/image_to_pdf.rs` as the reference **Reduce** tool, `crates/dropmill-tools/src/video_to_webp.rs` as the reference **Map** tool, and `crates/dropmill-tools/src/examples.rs` for minimal non-media test fixtures.
 
-1. 在独立模块中定义 `Tool(&Definition { ... })`，在 `lib.rs` 声明模块并将工具常量加入 `TOOLS`。使用唯一的 kebab-case ID，Rust 模块使用 snake_case。名称、动作和说明分别提供简体中文与英文。图标为 GPUI Kit 的 SVG 名称。
-2. 用 `InputSpec` 指定扩展名、依赖、预览能力和探测函数。探测失败要返回错误。非媒体输入可以返回 `Ok(None)`。类别独立于执行模型。Map 每个输入写一个结果，Reduce 按当前列表顺序生成一个产物。
-3. 用 `Parameter` 声明键、标签、类型、默认值和高级分组。选择项、数字范围和默认值由 GUI 与 CLI 共用。参数解析集中在 `compile`，构造该工具专用的强类型 `Recipe`，在此检查互斥项和组合约束。避免与通用命令参数重名。工具无需定义不使用的媒体参数。
-4. `table_spec` 包含文件名、适用的信息列和末尾状态列，附加列写在 `optional`。目录与输出路径由表格提供。用 `recommend` 提供输入统计，在 `plan` 写入实际参数、警告和预检信息。不要修改输入或创建最终文件。
-5. 在 `execute` 中写入传入的临时文件，定期检查取消，用 `Phase`、`Event::Progress` 报告阶段和输入进度。外部进程使用媒体层的 `run`。返回成功前校验内容。通用执行器负责预留、同步、无覆盖提交、取消清理和 `Finished` 事件。用 `result_summary` 生成结果摘要。对外使用提交返回的最终路径。
-6. 新封装格式维护在 `dropmill-media/src/formats.rs`。声明扩展名、复用器、视频编码集合、音频编码与封装选项。补充试编码、直接转换、双片段合并、逐帧解码和无效组合测试。自动编码器可以退回软件实现，显式选择失败时返回错误。
-
-运行 `cargo test -p dropmill-tools --locked` 验证基础契约，再按[开发指南](development.md)运行工作区测试。新工具应覆盖空输入、损坏输入、同名文件、取消清理和参数边界。
+1. **Define the tool module**: Create a `snake_case` module under `crates/dropmill-tools/src/`, define `pub const MY_TOOL: Tool = Tool(&Definition { ... })` with a unique `kebab-case` `id`, and register it in `TOOLS` in `crates/dropmill-tools/src/lib.rs`.
+2. **Add localization keys**: Never hardcode copy in Rust source files. Add `tools.<id>.{title,description,action}` and any new `params.*` / `options.*` / `errors.*` keys to both `crates/dropmill-i18n/locales/en.yml` and `crates/dropmill-i18n/locales/zh-CN.yml`. Verify with `cargo test -p dropmill-i18n`.
+3. **Declare `InputSpec` & `Parameter`s**: Specify accepted extensions, FFmpeg dependency, preview capability, and probe function. Share parameter keys, defaults, ranges, and `advanced` grouping across GUI and CLI via `parameter_spec`. Validate cross-field constraints in `compile`.
+4. **Implement `EffectiveDisplay` & `PlanSummary`**: Update `Settings::effective_display` in `crates/dropmill-tools/src/registry.rs` for any tool-specific derived defaults or inferred values, and populate `ExecutionPlan::summary` for non-parameter batch diagnostics.
+5. **Implement `Recipe::plan` and `Recipe::execute`**:
+   - `plan` performs read-only probing, target sizing, and encoder discovery—never writes final outputs.
+   - `execute` writes into the provided `NamedTempFile`, checks `task.cancel`, reports `Phase` and `Event::Progress`, verifies the output before returning `Ok(())`, and lets the shared executor handle reservation, atomic no-clobber commit, and cancellation cleanup.
+6. **Add tests**: Cover empty/corrupt inputs, duplicate filenames, cancellation cleanup, parameter bounds, `EffectiveDisplay` transitions, and CLI `--dry-run --json`. Run the full local quality gate in [development.md](development.md).

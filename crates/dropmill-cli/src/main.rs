@@ -1,6 +1,7 @@
 use anyhow::{Result, ensure};
 use clap::{Arg, ArgMatches, Args, Command, FromArgMatches};
 use dropmill_core::*;
+use dropmill_i18n::{Language, set_language, t, tr};
 use dropmill_tools::*;
 use serde_json::json;
 use std::{
@@ -9,61 +10,53 @@ use std::{
     process::ExitCode,
 };
 
-fn zh() -> bool {
-    static ZH: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| sys_locale::get_locale().is_some_and(|l| l.starts_with("zh")));
-    *ZH
-}
-fn tr(zh_label: &'static str, en: &'static str) -> &'static str {
-    Label(zh_label, en).get(zh())
+#[derive(Args)]
+struct Common {
+    #[arg(help = tr("cli.help_paths"))]
+    paths: Vec<PathBuf>,
+    #[arg(short, long, help = tr("cli.help_output"))]
+    output: Option<PathBuf>,
+    #[arg(short, long, help = tr("cli.help_recursive"))]
+    recursive: bool,
+    #[arg(long, default_value = "listed", value_parser = ["listed", "name", "path", "modified"])]
+    sort: String,
+    #[arg(long, help = tr("cli.help_reverse"))]
+    reverse: bool,
+    #[arg(long, help = tr("cli.help_files_from"))]
+    files_from: Option<PathBuf>,
+    #[arg(short, long, help = tr("cli.help_jobs"))]
+    jobs: Option<usize>,
+    #[arg(short = 'n', long, help = tr("cli.help_dry_run"))]
+    dry_run: bool,
+    #[arg(long, help = tr("cli.help_json"))]
+    json: bool,
+    #[arg(long, help = tr("cli.help_quiet"))]
+    quiet: bool,
+    #[arg(long, help = tr("cli.help_ffmpeg_dir"))]
+    ffmpeg_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
-struct Common {
-    #[arg(help=tr("输入文件或目录，显式路径按参数顺序","Files or folders, in the given order"))]
-    paths: Vec<PathBuf>,
-    #[arg(short, long, help=tr("合成文件或批处理输出目录","Output file or batch directory"))]
-    output: Option<PathBuf>,
-    #[arg(short, long,help=tr("递归读取子目录","Include subfolders"))]
-    recursive: bool,
-    #[arg(long,default_value="listed",value_parser=["listed","name","path","modified"])]
-    sort: String,
-    #[arg(long,help=tr("反转顺序","Reverse order"))]
-    reverse: bool,
-    #[arg(long, help=tr("每行一个路径，- 从标准输入读取","One path per line, use - for stdin"))]
-    files_from: Option<PathBuf>,
-    #[arg(short, long,help=tr("并行度","Worker limit"))]
-    jobs: Option<usize>,
-    #[arg(short = 'n', long, help=tr("预览计划，不写出文件","Show the plan without writing output"))]
-    dry_run: bool,
-    #[arg(long,help=tr("输出 JSON","Print JSON"))]
-    json: bool,
-    #[arg(long,help=tr("隐藏进度","Hide progress"))]
-    quiet: bool,
-    #[arg(long, help=tr("包含 ffmpeg 和 ffprobe 的目录","Directory containing ffmpeg and ffprobe"))]
-    ffmpeg_dir: Option<PathBuf>,
-}
-#[derive(Args)]
 struct Map {
-    #[arg(long, help=tr("源旁默认 _processed，指定目录默认空","Defaults to _processed beside inputs, empty in a separate folder"))]
+    #[arg(long, help = tr("cli.help_suffix"))]
     suffix: Option<String>,
-    #[arg(long, requires = "output",help=tr("保留来源目录结构","Preserve source folders"))]
+    #[arg(long, requires = "output", help = tr("cli.help_preserve_dirs"))]
     preserve_dirs: bool,
 }
 
 fn command() -> Command {
     let mut cli = Command::new("dropmill")
         .version(env!("CARGO_PKG_VERSION"))
-        .about(tr("DropMill · 本地文件处理", "DropMill · Local file tools"))
+        .about(tr("cli.about"))
         .subcommand_required(true);
     for &tool in TOOLS {
         let d = tool.descriptor();
-        let mut cmd = Common::augment_args(Command::new(d.id).about(d.description.get(zh())));
+        let mut cmd = Common::augment_args(Command::new(d.id).about(d.description()));
         if tool.map() {
             cmd = Map::augment_args(cmd);
         }
         for f in d.parameter_spec {
-            let mut arg = Arg::new(f.key).long(f.key).help(f.label.get(zh()));
+            let mut arg = Arg::new(f.key).long(f.key).help(f.label());
             let values = f.all_choices();
             if !values.is_empty() {
                 arg = arg.value_parser(values);
@@ -82,12 +75,12 @@ fn command() -> Command {
                 _ => None,
             };
             if let Some(range) = range {
-                arg = arg.help(format!("{} ({range})", f.label.get(zh())));
+                arg = arg.help(format!("{} ({range})", f.label()));
             }
             if let Kind::Audio = f.kind {
                 cmd = cmd.arg(
                     Arg::new("no-audio")
-                        .help(tr("禁用音频", "Disable audio"))
+                        .help(tr("cli.help_no_audio"))
                         .long("no-audio")
                         .action(clap::ArgAction::SetTrue)
                         .conflicts_with(f.key),
@@ -99,6 +92,7 @@ fn command() -> Command {
     }
     cli
 }
+
 fn settings(tool: Tool, args: &ArgMatches, c: &Common) -> Result<Settings> {
     let mut s = Settings::new(tool);
     for f in tool.0.parameter_spec {
@@ -121,18 +115,21 @@ fn settings(tool: Tool, args: &ArgMatches, c: &Common) -> Result<Settings> {
         };
         ensure!(
             c.output.is_some() || s.output.suffix.as_ref().is_none_or(|v| valid_name(v)),
-            "Invalid suffix"
+            "{}",
+            tr("errors.invalid_suffix")
         );
     } else if let Some(path) = &c.output {
         s.set_path(path, false)?;
     }
     ensure!(
         !c.paths.is_empty() || c.files_from.is_some(),
-        "Provide inputs or --files-from"
+        "{}",
+        tr("cli.provide_inputs")
     );
     s.validate()?;
     Ok(s)
 }
+
 fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     let mut paths = c.paths.clone();
     if let Some(p) = &c.files_from {
@@ -140,7 +137,7 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
         if p == Path::new("-") {
             std::io::stdin().read_to_string(&mut list)?;
         } else {
-            list = std::fs::read_to_string(p)?
+            list = std::fs::read_to_string(p)?;
         }
         paths.extend(
             list.trim_start_matches('\u{feff}')
@@ -154,14 +151,13 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     let rejected = inputs.append(&paths, extensions, c.recursive, false, &task.cancel)?;
     for n in &rejected {
         if !c.quiet {
-            eprintln!("{} · {}", n.path.display(), n.reason)
+            eprintln!("{} · {}", n.path.display(), n.reason);
         }
     }
     ensure!(
         !inputs.files.is_empty(),
-        "{} {}. {}",
-        tr("没有有效输入，支持", "No valid input. Supported formats"),
-        extensions.join(", "),
+        "{}. {}",
+        t!("cli.no_valid_input", formats = extensions.join(", ")),
         rejected.first().map_or(String::new(), |n| format!(
             "{} {}",
             n.path.display(),
@@ -175,7 +171,7 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
         _ => Sort::Listed,
     });
     if c.reverse {
-        inputs.files.reverse()
+        inputs.files.reverse();
     }
     let sources = probe(&inputs.files, &s, task)?;
     let plan = plan(&inputs, &sources, &s, task)?;
@@ -183,15 +179,15 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
         if !c.quiet
             && let Some(w) = &item.warning
         {
-            eprintln!("{} · {w}", item.source.input.path.display())
+            eprintln!("{} · {w}", item.source.input.path.display());
         }
     }
     if c.dry_run {
         if c.json {
             println!(
                 "{}",
-                json!({"status":if sources.iter().any(|s|s.error.is_some()){"invalid_input"}else{"ready"},"plan":plan,"rejected":rejected})
-            )
+                json!({"status": if sources.iter().any(|s| s.error.is_some()) { "invalid_input" } else { "ready" }, "plan": plan, "rejected": rejected})
+            );
         } else {
             println!(
                 "{} · {} · {:?}",
@@ -208,7 +204,7 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
                     item.height,
                     item.fps,
                     item.source.error.as_deref().unwrap_or("")
-                )
+                );
             }
         }
         return Ok(if sources.iter().any(|s| s.error.is_some()) {
@@ -221,17 +217,17 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     if c.json {
         println!(
             "{}",
-            json!({"status":report.status,"results":report.results,"plan":plan,"rejected":rejected})
-        )
+            json!({"status": report.status, "results": report.results, "plan": plan, "rejected": rejected})
+        );
     } else {
         for r in &report.results {
             if let Some(p) = &r.output {
                 println!("{}", p.display());
                 if !c.quiet && !r.message.is_empty() {
-                    eprintln!("{}", r.message)
+                    eprintln!("{}", r.message);
                 }
             } else {
-                eprintln!("{}", r.message)
+                eprintln!("{}", r.message);
             }
         }
     }
@@ -241,13 +237,15 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
         _ => 1,
     })
 }
+
 fn main() -> ExitCode {
+    set_language(Language::System);
     let args = match command().try_get_matches() {
         Ok(cli) => cli,
         Err(err) if err.use_stderr() && std::env::args_os().any(|a| a == "--json") => {
             println!(
                 "{}",
-                json!({"error":err.to_string(),"code":2,"status":"invalid_arguments"})
+                json!({"error": err.to_string(), "code": 2, "status": "invalid_arguments"})
             );
             return ExitCode::from(2);
         }
@@ -263,11 +261,11 @@ fn main() -> ExitCode {
                 Event::Phase(i, s) => eprintln!(
                     "{} {}",
                     i.map_or(String::new(), |i| format!("[{}]", i + 1)),
-                    s.label(zh())
+                    s.label()
                 ),
                 Event::Progress(i, p) => eprintln!("[{}] {:.1}%", i + 1, (p * 100.).min(99.9)),
                 Event::Finished(r) if r.status == Status::Success => {
-                    eprintln!("[{}] 100%", r.index + 1)
+                    eprintln!("[{}] 100%", r.index + 1);
                 }
                 Event::Finished(_) => {}
             }
@@ -278,10 +276,10 @@ fn main() -> ExitCode {
         if c.json {
             println!(
                 "{}",
-                json!({"tool":id,"error":format!("{e:#}"),"code":code,"status":match code{2=>"invalid_arguments",130=>"cancelled",_=>"failed"}})
-            )
+                json!({"tool": id, "error": format!("{e:#}"), "code": code, "status": match code { 2 => "invalid_arguments", 130 => "cancelled", _ => "failed" }})
+            );
         } else {
-            eprintln!("{e:#}")
+            eprintln!("{e:#}");
         }
         ExitCode::from(code)
     };

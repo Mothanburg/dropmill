@@ -1,7 +1,9 @@
 pub mod formats;
 mod process;
+
 use anyhow::{Context, Result, ensure};
 use dropmill_core::{PROBES, Task};
+use dropmill_i18n::tr;
 use image::{
     DynamicImage, ImageDecoder, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType,
 };
@@ -22,14 +24,17 @@ pub struct Info {
     pub audio_codec: Option<String>,
     pub hdr: bool,
 }
+
 impl Info {
     pub fn horizontal(&self) -> bool {
         self.width >= self.height
     }
+
     pub fn short(&self) -> u32 {
         self.width.min(self.height)
     }
 }
+
 pub fn image_info(path: &Path) -> Result<Info> {
     let mut d = ImageReader::open(path)?
         .with_guessed_format()?
@@ -37,9 +42,13 @@ pub fn image_info(path: &Path) -> Result<Info> {
     let (mut width, mut height) = d.dimensions();
     let orientation = d.orientation()?.to_exif() as i32;
     if orientation >= 5 {
-        std::mem::swap(&mut width, &mut height)
+        std::mem::swap(&mut width, &mut height);
     }
-    ensure!(width > 0 && height > 0, "尺寸无效");
+    ensure!(
+        width > 0 && height > 0,
+        "{}",
+        tr("errors.invalid_dimensions")
+    );
     Ok(Info {
         width,
         height,
@@ -47,6 +56,7 @@ pub fn image_info(path: &Path) -> Result<Info> {
         ..Info::default()
     })
 }
+
 pub fn jpeg(path: &Path, width: u32, quality: u8) -> Result<(Vec<u8>, u32, u32)> {
     let mut decoder = ImageReader::open(path)?
         .with_guessed_format()?
@@ -55,7 +65,7 @@ pub fn jpeg(path: &Path, width: u32, quality: u8) -> Result<(Vec<u8>, u32, u32)>
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
     if width < img.width() {
-        img = img.resize(width, u32::MAX, FilterType::Lanczos3)
+        img = img.resize(width, u32::MAX, FilterType::Lanczos3);
     }
     let rgb = if img.color().has_alpha() {
         let rgba = img.into_rgba8();
@@ -70,25 +80,31 @@ pub fn jpeg(path: &Path, width: u32, quality: u8) -> Result<(Vec<u8>, u32, u32)>
     JpegEncoder::new_with_quality(&mut data, quality).encode_image(&rgb)?;
     Ok((data, rgb.width(), rgb.height()))
 }
+
 fn number(v: &Value) -> Option<f64> {
     let value = v.as_f64().or_else(|| v.as_str()?.parse().ok())?;
     (value.is_finite() && value > 0.).then_some(value)
 }
+
 fn rate(v: &Value) -> Option<f64> {
     let s = v.as_str()?;
     let (a, b) = s.split_once('/').unwrap_or((s, "1"));
     let fps = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
     (fps.is_finite() && fps > 0.).then_some(fps)
 }
+
 pub fn parse_probe(data: &[u8]) -> Result<Info> {
     let json: Value = serde_json::from_slice(data)?;
-    let streams = json["streams"].as_array().context("没有媒体流")?;
+    let streams = json["streams"]
+        .as_array()
+        .with_context(|| tr("errors.no_media_streams"))?;
     let v = streams
         .iter()
         .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
-        .context("没有视频流")?;
-    let mut width = number(&v["width"]).context("无效视频宽度")? as u32;
-    let mut height = number(&v["height"]).context("无效视频高度")? as u32;
+        .with_context(|| tr("errors.no_video_stream"))?;
+    let mut width = number(&v["width"]).with_context(|| tr("errors.invalid_video_width"))? as u32;
+    let mut height =
+        number(&v["height"]).with_context(|| tr("errors.invalid_video_height"))? as u32;
     if let Some(sar) = v["sample_aspect_ratio"]
         .as_str()
         .and_then(|s| rate(&Value::String(s.replace(':', "/"))))
@@ -101,7 +117,7 @@ pub fn parse_probe(data: &[u8]) -> Result<Info> {
         .or_else(|| v["tags"]["rotate"].as_str()?.parse().ok())
         .unwrap_or(0) as i32;
     if orientation.rem_euclid(180) == 90 {
-        std::mem::swap(&mut width, &mut height)
+        std::mem::swap(&mut width, &mut height);
     }
     Ok(Info {
         width,
@@ -122,15 +138,18 @@ pub fn parse_probe(data: &[u8]) -> Result<Info> {
         ),
     })
 }
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Media {
     pub directory: Option<PathBuf>,
 }
+
 impl Media {
     pub fn probe(&self, path: &Path, task: &Task, index: Option<usize>) -> Result<Info> {
         let _slot = PROBES.acquire(task, index)?;
         self.probe_in_slot(path, task)
     }
+
     // Encoder trials already hold a probe permit. Reacquiring it here could
     // deadlock when every slot is running a trial.
     fn probe_in_slot(&self, path: &Path, task: &Task) -> Result<Info> {

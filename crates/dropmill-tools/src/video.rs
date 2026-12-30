@@ -1,16 +1,18 @@
 use super::*;
+use anyhow::Context;
+use dropmill_i18n::{t, tr};
 use dropmill_media::run;
 use std::process::Command;
-pub const FORMAT: Parameter =
-    Parameter::new("format", "封装格式", "Container", Kind::Format, "mp4");
-pub const AUDIO: Parameter =
-    Parameter::new("audio", "音频", "Audio", Kind::Audio, "aac").advanced();
+
+pub const QSCALE_VALUES: [u8; 3] = [9, 5, 2];
+
+pub const FORMAT: Parameter = Parameter::new("format", "params.format", Kind::Format, "mp4");
+pub const AUDIO: Parameter = Parameter::new("audio", "params.audio", Kind::Audio, "aac").advanced();
 pub const ENCODER: Parameter =
-    Parameter::new("encoder", "编码器", "Encoder", Kind::Encoder, "auto").advanced();
+    Parameter::new("encoder", "params.encoder", Kind::Encoder, "auto").advanced();
 pub const SPEED: Parameter = Parameter::new(
     "preset",
-    "编码速度",
-    "Speed",
+    "params.speed",
     Kind::Choice(&[
         "ultrafast",
         "superfast",
@@ -26,26 +28,21 @@ pub const SPEED: Parameter = Parameter::new(
 )
 .advanced();
 pub const CRF: Parameter =
-    Parameter::new("crf", "固定质量 CRF", "CRF", Kind::Number(0, 51), "auto").advanced();
-pub const QSCALE: Parameter = Parameter::new(
-    "qscale",
-    "量化系数",
-    "Quantizer",
-    Kind::Number(1, 31),
-    "auto",
-)
-.advanced();
+    Parameter::new("crf", "params.crf", Kind::Number(0, 51), "auto").advanced();
+pub const QSCALE: Parameter =
+    Parameter::new("qscale", "params.qscale", Kind::Number(1, 31), "auto").advanced();
 pub const BITRATE: Parameter = Parameter::new(
     "bitrate",
-    "码率 kb/s",
-    "Bitrate kb/s",
+    "params.bitrate",
     Kind::Number(1, 1000000),
     "auto",
 )
 .advanced();
+
 pub const fn codec(default: &'static str) -> Parameter {
-    Parameter::new("codec", "视频编码", "Video codec", Kind::Codec, default)
+    Parameter::new("codec", "params.codec", Kind::Codec, default)
 }
+
 #[derive(Debug)]
 pub struct VideoOptions {
     pub format: Container,
@@ -59,14 +56,15 @@ pub struct VideoOptions {
     pub quality: Quality,
     rate: Rate,
 }
+
 impl VideoOptions {
     pub fn new(s: &Settings) -> Result<Self> {
-        let format = container(s.extension()).context("Invalid container")?;
+        let format = container(s.extension()).with_context(|| tr("errors.invalid_container"))?;
         let codec = *format
             .codecs
             .iter()
             .find(|v| v.id == s.value("codec"))
-            .context("Incompatible codec")?;
+            .with_context(|| tr("errors.incompatible_codec"))?;
         let v = Self {
             format,
             codec,
@@ -85,17 +83,24 @@ impl VideoOptions {
                 .filter(|v| *v)
                 .count()
                 <= 1,
-            "Choose one of --crf, --bitrate, --qscale"
+            "{}",
+            tr("errors.rate_control_exclusive")
         );
         let mpeg = codec.id == "mpeg4";
-        ensure!(mpeg || v.qscale.is_none(), "--qscale requires MPEG-4");
+        ensure!(
+            mpeg || v.qscale.is_none(),
+            "{}",
+            tr("errors.qscale_requires_mpeg4")
+        );
         ensure!(
             (!mpeg && backend(&v.encoder) == Backend::Software)
                 || (v.crf.is_none() && !s.values.contains_key("preset")),
-            "CRF and speed require a software H.26x encoder"
+            "{}",
+            tr("errors.crf_preset_requires_sw")
         );
         Ok(v)
     }
+
     pub fn prepare(&self, p: &mut ExecutionPlan, t: &Task) -> Result<()> {
         t.phase(None, Phase::Checking);
         p.available = p.media.encoders(self.format, self.codec, self.audio, t)?;
@@ -110,12 +115,16 @@ impl VideoOptions {
                     **n == self.encoder
                 }
             })
-            .with_context(|| format!("Encoder unavailable: {}", self.encoder))?
+            .with_context(|| {
+                t!(
+                    "errors.encoder_unavailable",
+                    encoder = self.encoder.as_str()
+                )
+            })?
             .clone();
-        p.hints
-            .push(Hint(Label("实际编码器", "Encoder"), p.encoder.clone()));
         Ok(())
     }
+
     // An advertised hardware encoder may reject a real source's dimensions or
     // lose its device after preflight. Keep retries inside the same reservation.
     pub fn with_fallback(
@@ -134,12 +143,13 @@ impl VideoOptions {
                 else {
                     return Err(err);
                 };
-                tracing::warn!(task=t.id,encoder=%p.encoder,"{err:#}; retrying with {software}");
+                tracing::warn!(task = t.id, encoder = %p.encoder, "{err:#}; retrying with {software}");
                 run(software)
             }
             result => result,
         }
     }
+
     pub fn configure(&self, item: &mut Item, encoder: &str) {
         item.encoding = Some(Encoding::recommend(
             self,
@@ -149,10 +159,11 @@ impl VideoOptions {
             self.quality,
         ));
         if item.source.info.as_ref().is_some_and(|m| m.hdr) {
-            item.warning = Some("hdr".into())
+            item.warning = Some("hdr".into());
         }
     }
 }
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Encoding {
     pub qscale: Option<u8>,
@@ -161,7 +172,31 @@ pub struct Encoding {
     pub bitrate_kbps: Option<u32>,
     pub maxrate_kbps: Option<u32>,
 }
+
 impl Encoding {
+    fn tier(edge: u32) -> (u32, u32, u8) {
+        match edge {
+            ..=360 => (300, 450, 28),
+            361..=480 => (450, 700, 28),
+            481..=720 => (900, 1400, 26),
+            721..=1080 => (1800, 2800, 24),
+            1081..=1440 => (3200, 5000, 22),
+            _ => (6000, 9000, 20),
+        }
+    }
+
+    pub fn baseline_crf(codec_id: &str, edge: u32, quality: Quality) -> u8 {
+        let (_, _, crf) = Self::tier(edge);
+        let balanced = if codec_id == "h264" { crf - 4 } else { crf };
+        quality.select([balanced + 4, balanced, balanced - 4])
+    }
+
+    pub fn baseline_bitrate(codec_id: &str, edge: u32, quality: Quality) -> u32 {
+        let (bitrate, _, _) = Self::tier(edge);
+        let factor = quality.select([0.7, 1., 1.5]) * if codec_id == "h264" { 1.5 } else { 1. };
+        (bitrate as f64 * factor) as u32
+    }
+
     pub(super) fn recommend(
         v: &VideoOptions,
         encoder: &str,
@@ -169,27 +204,19 @@ impl Encoding {
         fps: Option<f64>,
         quality: Quality,
     ) -> Self {
-        let (bitrate, maxrate, crf) = match edge {
-            ..=360 => (300, 450, 28),
-            361..=480 => (450, 700, 28),
-            481..=720 => (900, 1400, 26),
-            721..=1080 => (1800, 2800, 24),
-            1081..=1440 => (3200, 5000, 22),
-            _ => (6000, 9000, 20),
-        };
+        let (bitrate, maxrate, _) = Self::tier(edge);
         let gop = (fps.unwrap_or(30.) * 8.).round().max(48.) as u32;
         let h264 = v.codec.id == "h264";
         let factor = quality.select([0.7, 1., 1.5]) * if h264 { 1.5 } else { 1. };
         let rate = backend(encoder) != Backend::Software || v.bitrate.is_some();
         let mpeg = v.codec.id == "mpeg4";
-        let balanced = if h264 { crf - 4 } else { crf };
         let q = v
             .crf
-            .unwrap_or(quality.select([balanced + 4, balanced, balanced - 4]));
+            .unwrap_or_else(|| Self::baseline_crf(v.codec.id, edge, quality));
         Self {
             gop,
             crf: (!rate && !mpeg).then_some(q),
-            qscale: (mpeg && !rate).then_some(v.qscale.unwrap_or(quality.select([9, 5, 2]))),
+            qscale: (mpeg && !rate).then_some(v.qscale.unwrap_or(quality.select(QSCALE_VALUES))),
             bitrate_kbps: v
                 .bitrate
                 .or_else(|| rate.then_some((bitrate as f64 * factor) as u32)),
@@ -200,6 +227,7 @@ impl Encoding {
         }
     }
 }
+
 fn encode(cmd: &mut Command, v: &VideoOptions, encoder: &str, params: &Encoding) {
     cmd.args([
         "-c:v",
@@ -251,6 +279,7 @@ fn encode(cmd: &mut Command, v: &VideoOptions, encoder: &str, params: &Encoding)
         ]);
     }
 }
+
 impl ExecutionPlan {
     pub(super) fn transcode(
         &self,
@@ -296,7 +325,7 @@ impl ExecutionPlan {
                 cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
             }
         } else if let Rate::Fps(f) = v.rate {
-            filter.push_str(&format!(",fps={f}"))
+            filter.push_str(&format!(",fps={f}"));
         }
         cmd.args(["-map", "0:V:0"]);
         if !v.audio {
@@ -330,7 +359,7 @@ impl ExecutionPlan {
         let params = Encoding::recommend(v, encoder, w.min(h), item.fps, v.quality);
         encode(&mut cmd, v, encoder, &params);
         if !merge {
-            v.format.mux(&mut cmd, v.codec)
+            v.format.mux(&mut cmd, v.codec);
         }
         cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-vf", &filter])
             .arg(path);
@@ -338,27 +367,11 @@ impl ExecutionPlan {
         Ok(())
     }
 }
-pub fn dimensions(p: &mut ExecutionPlan) {
-    let dims = p
-        .items
-        .iter()
-        .filter(|i| i.width > 0)
-        .map(|i| (i.width, i.height));
-    if let (Some((w, h)), Some((x, y))) = (dims.clone().min(), dims.max()) {
-        p.hints.push(Hint(
-            Label("输出尺寸", "Output sizes"),
-            if (w, h) == (x, y) {
-                format!("{w}×{h}")
-            } else {
-                format!("{w}×{h} – {x}×{y}")
-            },
-        ));
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn software_fallback_is_automatic_only() {
         let mut s = Settings::new(VIDEO_CONCAT);
@@ -366,7 +379,7 @@ mod tests {
             tool: VIDEO_CONCAT,
             options: Default::default(),
             recipe: s.validate().unwrap(),
-            hints: vec![],
+            summary: PlanSummary::default(),
             jobs: 1,
             media: Media::default(),
             available: vec!["h264_nvenc".into(), "libx264".into()],

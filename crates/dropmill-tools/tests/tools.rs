@@ -18,7 +18,7 @@ fn pdf_order_manual_quality_and_concurrent_commits() {
     ] {
         RgbImage::new(w, h)
             .save(d.path().join(format!("{name}.png")))
-            .unwrap()
+            .unwrap();
     }
     let mut inputs = Inputs::default();
     inputs
@@ -59,7 +59,7 @@ fn pdf_order_manual_quality_and_concurrent_commits() {
     for path in [result.0, result.1] {
         let data = fs::read(path).unwrap();
         assert!(data.starts_with(b"%PDF-"));
-        assert!(String::from_utf8_lossy(&data).contains("/Count 4"))
+        assert!(String::from_utf8_lossy(&data).contains("/Count 4"));
     }
     fs::remove_file(&inputs.files[2].path).unwrap();
     let report = p.execute(&Task::new(|_| {})).unwrap();
@@ -94,7 +94,7 @@ fn decoder_applies_exif_and_composites_white_without_upscaling() {
             .to_rgb8()
             .get_pixel(0, 0)[0]
             > 250
-    )
+    );
 }
 #[test]
 fn rotation_fractional_rate_and_hdr() {
@@ -111,7 +111,7 @@ fn rotation_fractional_rate_and_hdr() {
     assert_eq!((width, height), (1080, 1920));
     assert!(audio && hdr);
     assert_eq!(seconds, Some(1.5));
-    assert!((fps.unwrap() - 29.97).abs() < 0.001)
+    assert!((fps.unwrap() - 29.97).abs() < 0.001);
 }
 
 #[test]
@@ -134,5 +134,66 @@ fn format_linkage_preserves_compatible_choices_and_rejects_conflicts() {
     let mut pdf = Settings::new(IMAGE_TO_PDF);
     assert!(pdf.set_path(std::path::Path::new("out.mov"), true).is_err());
     assert!(pdf.change("jpeg-quality", "101").is_err());
-    assert_eq!(pdf.value("jpeg-quality"), "auto")
+    assert_eq!(pdf.value("jpeg-quality"), "auto");
+}
+
+#[test]
+fn effective_display_and_quality_preset_linkage() {
+    dropmill_i18n::set_language(dropmill_i18n::Language::En);
+
+    // Image to PDF: JPEG quality tracks preset without inputs; manual edit deselects preset; preset clears override.
+    let mut pdf = Settings::new(IMAGE_TO_PDF);
+    assert_eq!(
+        pdf.effective_display("size", None),
+        EffectiveDisplay::AutoPending
+    );
+    assert_eq!(
+        pdf.effective_display("jpeg-quality", None),
+        EffectiveDisplay::Value {
+            text: "75".into(),
+            numeric: Some(75.)
+        }
+    );
+    assert_eq!(pdf.effective_quality_preset(None), Some(Quality::Balanced));
+
+    pdf.change("quality", "high").unwrap();
+    assert_eq!(
+        pdf.effective_display("jpeg-quality", None).numeric(),
+        Some(88.)
+    );
+    pdf.change("jpeg-quality", "72").unwrap();
+    assert_eq!(pdf.effective_quality_preset(None), None);
+    pdf.change("quality", "small").unwrap();
+    assert_eq!(pdf.value("jpeg-quality"), "auto");
+    assert_eq!(
+        pdf.effective_display("jpeg-quality", None).numeric(),
+        Some(60.)
+    );
+    assert_eq!(pdf.effective_quality_preset(None), Some(Quality::Small));
+
+    // Video compress: static edge cap 720, baseline CRF moves with quality & codec.
+    let mut vc = Settings::new(VIDEO_COMPRESS);
+    assert_eq!(vc.effective_display("size", None).numeric(), Some(720.));
+    assert_eq!(vc.effective_display("crf", None).numeric(), Some(26.));
+    vc.change("quality", "high").unwrap();
+    assert_eq!(vc.effective_display("crf", None).numeric(), Some(22.));
+    vc.change("codec", "h264").unwrap();
+    assert_eq!(vc.effective_display("crf", None).numeric(), Some(18.));
+    vc.change("crf", "19").unwrap();
+    assert_eq!(vc.effective_quality_preset(None), None);
+    vc.change("quality", "balanced").unwrap();
+    assert_eq!(vc.value("crf"), "auto");
+    assert_eq!(vc.effective_display("crf", None).numeric(), Some(22.));
+
+    // Video to WebP: static caps 1000 & 15, quality 45/60/80.
+    let webp = Settings::new(VIDEO_TO_WEBP);
+    assert_eq!(
+        webp.effective_display("max-side", None).numeric(),
+        Some(1000.)
+    );
+    assert_eq!(webp.effective_display("fps", None).numeric(), Some(15.));
+    assert_eq!(
+        webp.effective_display("webp-quality", None).numeric(),
+        Some(60.)
+    );
 }

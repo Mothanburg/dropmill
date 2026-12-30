@@ -1,6 +1,10 @@
 use super::*;
+use anyhow::Context;
+use dropmill_i18n::tr;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
 use std::io::Write;
+
+pub const JPEG_QUALITIES: [u8; 3] = [60, 75, 88];
 
 impl ExecutionPlan {
     pub(super) fn pdf(&self, task: &Task, file: &mut tempfile::NamedTempFile) -> Result<()> {
@@ -26,7 +30,7 @@ impl ExecutionPlan {
                         let page = dropmill_media::jpeg(path, item.width, item.quality.unwrap())
                             .with_context(|| path.display().to_string());
                         if page.is_err() {
-                            task.phase(Some(idx), Phase::Failed)
+                            task.phase(Some(idx), Phase::Failed);
                         }
                         page.map(|data| (idx, data))
                     })
@@ -63,20 +67,20 @@ impl ExecutionPlan {
             data.starts_with(b"%PDF-")
                 && data.windows(5).rev().take(8).any(|s| s == b"%%EOF")
                 && file.as_file().metadata()?.len() == data.len() as u64,
-            "Invalid PDF"
+            "{}",
+            tr("errors.invalid_pdf")
         );
         Ok(())
     }
 }
+
 use Column::{Bytes, OutputSize, Page, Resolution};
+
 pub const IMAGE_TO_PDF: Tool = Tool(&Definition {
     id: "image-to-pdf",
-    title: Label("图片合成 PDF", "Images to PDF"),
-    description: Label(
-        "按顺序生成多页文档",
-        "Combine images into an ordered document",
-    ),
-    action: Label("生成 PDF", "Create PDF"),
+    title_key: "tools.image_to_pdf.title",
+    description_key: "tools.image_to_pdf.description",
+    action_key: "tools.image_to_pdf.action",
     icon: "file-text",
     model: ExecutionModel::Reduce,
     category: Category::Image,
@@ -88,12 +92,11 @@ pub const IMAGE_TO_PDF: Tool = Tool(&Definition {
         preview: true,
     },
     parameter_spec: &[
-        Parameter::new("size", "页面宽度", "Page width", Kind::Size, "auto"),
+        Parameter::new("size", "params.page_width", Kind::Size, "auto"),
         QUALITY,
         Parameter::new(
             "jpeg-quality",
-            "JPEG 质量",
-            "JPEG quality",
+            "params.jpeg_quality",
             Kind::Number(1, 100),
             "auto",
         )
@@ -106,16 +109,18 @@ pub const IMAGE_TO_PDF: Tool = Tool(&Definition {
             width: s.size("size"),
             quality: s
                 .number("jpeg-quality")
-                .unwrap_or(s.quality().select([60, 75, 88])),
+                .unwrap_or(s.quality().select(JPEG_QUALITIES)),
         }))
     },
     result_summary: |_, _| String::new(),
 });
+
 #[derive(Debug)]
 struct Book {
     width: Size,
     quality: u8,
 }
+
 fn widths<'a>(info: impl Iterator<Item = &'a Info>) -> [Option<u32>; 2] {
     let mut groups = [vec![], vec![]];
     for m in info {
@@ -127,30 +132,12 @@ fn widths<'a>(info: impl Iterator<Item = &'a Info>) -> [Option<u32>; 2] {
         median(b).map(|v| v.min(2160)),
     ]
 }
+
 impl Recipe for Book {
-    fn recommend(&self, sources: &[Source]) -> Vec<Hint> {
-        let [v, h] = widths(sources.iter().filter_map(|s| s.info.as_ref()));
-        let mut hints = vec![];
-        if let Some(n) = v {
-            hints.push(Hint(
-                Label("竖页推荐宽度", "Portrait median"),
-                format!("{n} px"),
-            ))
-        }
-        if let Some(n) = h {
-            hints.push(Hint(
-                Label("横页推荐宽度", "Landscape median"),
-                format!("{n} px"),
-            ))
-        }
-        hints.push(Hint(
-            Label("JPEG 质量", "JPEG quality"),
-            self.quality.to_string(),
-        ));
-        hints
-    }
     fn plan(&self, p: &mut ExecutionPlan, _: &Task) -> Result<()> {
         let sizes = widths(p.items.iter().filter_map(|i| i.source.info.as_ref()));
+        p.summary.portrait_median = sizes[0];
+        p.summary.landscape_median = sizes[1];
         for i in &mut p.items {
             let Some(m) = &i.source.info else { continue };
             i.width = match self.width {
@@ -165,6 +152,7 @@ impl Recipe for Book {
         }
         Ok(())
     }
+
     fn execute(
         &self,
         p: &ExecutionPlan,

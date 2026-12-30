@@ -1,6 +1,8 @@
 //! Non-media fixtures exercise registration, probing, planning and both commit models.
+
 use super::*;
 use std::{fs, io::Write};
+
 const TEXT: InputSpec = InputSpec {
     extensions: &["txt"],
     ffmpeg: false,
@@ -10,16 +12,19 @@ const TEXT: InputSpec = InputSpec {
         Ok(None)
     },
 };
+
 #[derive(Debug)]
 struct Join;
+
 #[derive(Debug)]
 struct Upper;
+
 const BASE: Definition = Definition {
     id: "text-join",
-    title: Label("文本合并", "Join text"),
+    title_key: "tools.text_join.title",
     icon: "file-text",
-    description: Label("合并文本", "Combine documents"),
-    action: Label("合并", "Join"),
+    description_key: "tools.text_join.description",
+    action_key: "tools.text_join.action",
     category: Category::Text,
     model: ExecutionModel::Reduce,
     extension: "txt",
@@ -30,19 +35,22 @@ const BASE: Definition = Definition {
     compile: |_| Ok(Arc::new(Join)),
     result_summary: |_, n| n.to_string(),
 };
+
 pub const JOIN: Tool = Tool(&BASE);
 pub const UPPER: Tool = Tool(&Definition {
     id: "text-uppercase",
-    title: Label("转为大写", "Uppercase"),
-    action: Label("转换", "Convert"),
+    title_key: "tools.text_uppercase.title",
+    action_key: "tools.text_uppercase.action",
     model: ExecutionModel::Map,
     compile: |_| Ok(Arc::new(Upper)),
     ..BASE
 });
+
 impl Recipe for Join {
     fn plan(&self, _: &mut ExecutionPlan, _: &Task) -> Result<()> {
         Ok(())
     }
+
     fn execute(
         &self,
         p: &ExecutionPlan,
@@ -59,10 +67,12 @@ impl Recipe for Join {
         Ok(())
     }
 }
+
 impl Recipe for Upper {
     fn plan(&self, _: &mut ExecutionPlan, _: &Task) -> Result<()> {
         Ok(())
     }
+
     fn execute(
         &self,
         p: &ExecutionPlan,
@@ -80,13 +90,14 @@ impl Recipe for Upper {
         Ok(())
     }
 }
+
 #[test]
 fn text_tools_use_registry_without_media_options() {
     let task = Task::new(|_| {});
     let dir = tempfile::tempdir().unwrap();
     let paths = [dir.path().join("a.txt"), dir.path().join("b.txt")];
     for (file, text) in paths.iter().zip(["hello", "world"]) {
-        fs::write(file, text).unwrap()
+        fs::write(file, text).unwrap();
     }
     for tool in TOOLS.iter().filter(|t| t.0.category == Category::Text) {
         let mut inputs = Inputs::default();
@@ -121,7 +132,7 @@ fn text_tools_use_registry_without_media_options() {
             } else {
                 vec!["helloworld"]
             }
-        )
+        );
     }
     assert!(TOOLS.contains(&JOIN) && TOOLS.contains(&UPPER));
 }

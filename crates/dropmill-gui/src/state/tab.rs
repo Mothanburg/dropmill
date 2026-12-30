@@ -1,9 +1,12 @@
-use super::*;
+use crate::state::{FieldError, InspectorState};
 use anyhow::Result;
-use dropmill_core::{Cancel, Event, Notice, Outcome, Phase, Task};
-use dropmill_tools::{Report, Source, plan, probe_from};
+use dropmill_core::{Cancel, Event, Inputs, Notice, Outcome, Phase, Status, Task};
+use dropmill_i18n::tr;
+use dropmill_tools::{Column, ExecutionPlan, Report, Settings, Source, Tool, plan, probe_from};
 use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
     ops::{Deref, DerefMut},
+    path::PathBuf,
     sync::mpsc::{self, Receiver},
     thread,
     time::Instant,
@@ -15,6 +18,7 @@ pub struct Row {
     pub progress: Option<f64>,
     pub result: Option<Outcome>,
 }
+
 #[derive(Default)]
 pub struct TaskDocument {
     pub settings: Option<Settings>,
@@ -24,6 +28,7 @@ pub struct TaskDocument {
     pub revision: u64,
     pub modified: bool,
 }
+
 #[derive(Default)]
 pub struct TaskReport {
     pub status: Option<Status>,
@@ -40,6 +45,7 @@ pub struct TaskReport {
     pub progress: f64,
     pub read: usize,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Filter {
     #[default]
@@ -51,6 +57,7 @@ pub enum Filter {
     Failed,
     Cancelled,
 }
+
 #[derive(Default)]
 pub struct FileTableState {
     pub visible: Vec<usize>,
@@ -61,6 +68,7 @@ pub struct FileTableState {
     pub extra: Vec<Column>,
     pub scroll: gpui_kit::UniformListScrollHandle,
 }
+
 pub enum Action {
     Import(Vec<PathBuf>),
     Update,
@@ -68,6 +76,7 @@ pub enum Action {
     Retry(Vec<usize>),
     RetryBatch,
 }
+
 enum Message {
     Imported(Inputs, Vec<Notice>),
     Sources(Vec<Source>),
@@ -76,6 +85,7 @@ enum Message {
     Event(Event),
     End(Result<Option<Report>, String>),
 }
+
 struct Worker {
     cancel: Cancel,
     rx: Receiver<Message>,
@@ -84,6 +94,7 @@ struct Worker {
     started: Instant,
     revision: u64,
 }
+
 #[derive(Default)]
 pub struct TaskRunner {
     pending: VecDeque<Vec<PathBuf>>,
@@ -92,6 +103,7 @@ pub struct TaskRunner {
     refresh: bool,
     pub wake: Option<async_channel::Sender<()>>,
 }
+
 #[derive(Default)]
 pub struct Tab {
     pub id: usize,
@@ -106,17 +118,20 @@ pub struct Tab {
     pub highlight: usize,
     pub query: String,
 }
+
 impl Deref for Tab {
     type Target = TaskDocument;
     fn deref(&self) -> &TaskDocument {
         &self.doc
     }
 }
+
 impl DerefMut for Tab {
     fn deref_mut(&mut self) -> &mut TaskDocument {
         &mut self.doc
     }
 }
+
 impl Tab {
     pub fn new(id: usize) -> Self {
         Self {
@@ -125,15 +140,19 @@ impl Tab {
             ..Default::default()
         }
     }
+
     pub fn tool(&self) -> Option<Tool> {
         self.settings.as_ref().map(Settings::tool)
     }
+
     pub fn busy(&self) -> bool {
         self.runner.worker.is_some()
     }
+
     pub fn running(&self) -> bool {
         self.runner.worker.as_ref().is_some_and(|w| w.executing)
     }
+
     pub fn dirty(&self) -> bool {
         (!self.inspector.valid() || self.report.status != Some(Status::Success))
             && (self.modified
@@ -141,17 +160,20 @@ impl Tab {
                 || self.busy()
                 || !self.inspector.pending.is_empty())
     }
+
     pub fn cancel(&self) {
-        if let Some(w) = &self.runner.worker {
-            w.cancel.stop()
+        if let Some(worker) = &self.runner.worker {
+            worker.cancel.stop();
         }
     }
+
     pub fn elapsed(&self) -> u64 {
         self.runner
             .worker
             .as_ref()
             .map_or(self.report.elapsed, |w| w.started.elapsed().as_secs())
     }
+
     pub fn fraction(&self) -> Option<f64> {
         if self.report.status == Some(Status::Success) {
             return Some(1.);
@@ -167,16 +189,18 @@ impl Tab {
         }
         Some((self.report.progress / self.report.rows.len() as f64).min(0.99))
     }
-    pub fn state(&self, i: usize) -> Filter {
-        let row = &self.report.rows[i];
-        if let Some(r) = &row.result {
-            return match r.status {
+
+    pub fn state(&self, index: usize) -> Filter {
+        let row = &self.report.rows[index];
+        if let Some(result) = &row.result {
+            return match result.status {
                 Status::Success => Filter::Success,
                 Status::Cancelled => Filter::Cancelled,
                 _ => Filter::Failed,
             };
         }
-        if row.phase == Phase::Failed || self.sources.get(i).is_some_and(|s| s.error.is_some()) {
+        if row.phase == Phase::Failed || self.sources.get(index).is_some_and(|s| s.error.is_some())
+        {
             return Filter::Failed;
         }
         if self.report.status == Some(Status::Success) && self.tool().is_some_and(|t| !t.map()) {
@@ -191,19 +215,20 @@ impl Tab {
         if self
             .plan
             .as_ref()
-            .is_some_and(|p| p.items[i].warning.is_some())
+            .is_some_and(|p| p.items[index].warning.is_some())
         {
             return Filter::Warning;
         }
         Filter::Pending
     }
+
     pub fn refresh(&mut self) {
         let mut visible = vec![];
         let (mut ok, mut failed, mut warnings, mut progress, mut delta) = (0, 0, 0, 0., 0i128);
         for (i, r) in self.report.rows.iter().enumerate() {
             let state = self.state(i);
             if self.table.filter == Filter::All || self.table.filter == state {
-                visible.push(i)
+                visible.push(i);
             }
             match state {
                 Filter::Success => ok += 1,
@@ -217,7 +242,7 @@ impl Tab {
                 }
                 progress += 1.;
             } else {
-                progress += r.progress.unwrap_or(0.)
+                progress += r.progress.unwrap_or(0.);
             }
         }
         self.table.visible = visible;
@@ -227,13 +252,15 @@ impl Tab {
         self.report.progress = progress;
         self.report.delta = delta;
     }
-    pub fn filter(&mut self, f: Filter) {
-        self.table.filter = f;
+
+    pub fn filter(&mut self, filter: Filter) {
+        self.table.filter = filter;
         self.table.selected.clear();
         self.table.anchor = None;
         self.table.cursor = None;
-        self.refresh()
+        self.refresh();
     }
+
     pub fn select_all(&mut self) {
         self.table.selected = self
             .table
@@ -242,6 +269,7 @@ impl Tab {
             .map(|&i| self.inputs.files[i].id)
             .collect();
     }
+
     pub fn select(&mut self, pos: usize, range: bool, toggle: bool) {
         let Some(&i) = self.table.visible.get(pos) else {
             return;
@@ -249,7 +277,7 @@ impl Tab {
         let id = self.inputs.files[i].id;
         self.table.cursor = Some(id);
         if !toggle {
-            self.table.selected.clear()
+            self.table.selected.clear();
         }
         if range
             && let Some(start) = self
@@ -268,6 +296,7 @@ impl Tab {
             }
         }
     }
+
     pub fn remove(&mut self, only: Option<u64>) {
         if self.busy() {
             return;
@@ -284,8 +313,9 @@ impl Tab {
         }
         self.inputs.retain(|f| !ids.contains(&f.id));
         self.table.selected.clear();
-        self.launch(Action::Update)
+        self.launch(Action::Update);
     }
+
     pub fn reorder(&mut self, from: u64, to: u64) {
         if self.busy() || self.table.filter != Filter::All || from == to {
             return;
@@ -294,9 +324,10 @@ impl Tab {
         if let (Some(a), Some(b)) = (pos(from), pos(to)) {
             let file = self.inputs.files.remove(a);
             self.inputs.files.insert(b, file);
-            self.launch(Action::Update)
+            self.launch(Action::Update);
         }
     }
+
     pub fn can_run(&self) -> bool {
         !self.busy()
             && (self.plan.is_some() || self.report.status == Some(Status::Cancelled))
@@ -310,6 +341,160 @@ impl Tab {
                 }
             })
     }
+
+    pub fn is_custom_output_path(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| s.output.name.is_some() || s.output.dir.is_some())
+    }
+
+    pub fn target(&self) -> PathBuf {
+        let Some(s) = &self.settings else {
+            return PathBuf::new();
+        };
+        let dir = s.output.dir.as_ref().or(self.inputs.origin.as_ref());
+        let name = s
+            .output
+            .name
+            .as_deref()
+            .or_else(|| dir?.file_name()?.to_str())
+            .unwrap_or("merged");
+        dir.cloned()
+            .unwrap_or_default()
+            .join(format!("{name}.{}", s.extension()))
+    }
+
+    pub fn set_output_mode(&mut self, custom: bool) {
+        if self.running() {
+            return;
+        }
+        let ui = &mut self.inspector;
+        ui.custom = custom;
+        let s = self.doc.settings.as_mut().unwrap();
+        ui.clear_field_state("suffix");
+        ui.clear_field_state("directory");
+        s.output.dir = if custom { ui.directory.clone() } else { None };
+        s.output.suffix = Some(if custom {
+            ui.common.clone()
+        } else {
+            ui.beside.clone()
+        });
+        s.output.preserve = custom && ui.preserve;
+        self.modified = true;
+        self.launch(Action::Update);
+    }
+
+    pub fn reset_field(&mut self, key: &'static str) {
+        if self.running() {
+            return;
+        }
+        self.modified = true;
+        let ui = &mut self.inspector;
+        ui.clear_field_state(key);
+        let s = self.doc.settings.as_mut().unwrap();
+        match key {
+            "path" => s.output = Default::default(),
+            "directory" => {
+                ui.directory = None;
+                s.output.dir = None;
+            }
+            "suffix" => {
+                if ui.custom {
+                    ui.common.clear();
+                    s.output.suffix = Some(String::new());
+                } else {
+                    ui.beside = "_processed".into();
+                    s.output.suffix = Some("_processed".into());
+                }
+            }
+            _ => {
+                s.reset_field(key);
+            }
+        }
+        self.launch(Action::Update);
+    }
+
+    pub fn apply(&mut self, key: &'static str, value: &str) {
+        if self.running() {
+            return;
+        }
+        let trimmed = value.trim();
+        self.modified = true;
+        let ui = &mut self.inspector;
+        ui.pending.remove(key);
+        let s = self.doc.settings.as_mut().unwrap();
+        let result: Result<bool, FieldError> = match key {
+            "path" if trimmed.is_empty() => {
+                s.output = Default::default();
+                Ok(false)
+            }
+            "path" => s
+                .set_path(std::path::Path::new(trimmed), true)
+                .map_err(|_| FieldError::Key("errors.check_path_and_ext")),
+            "directory" if trimmed.is_empty() => {
+                ui.directory = None;
+                s.output.dir = None;
+                Ok(false)
+            }
+            "directory" => {
+                let p = PathBuf::from(trimmed);
+                if p.is_file() {
+                    Err(FieldError::Key("errors.choose_valid_folder"))
+                } else {
+                    ui.directory = Some(p.clone());
+                    s.output.dir = Some(p);
+                    Ok(false)
+                }
+            }
+            "suffix" => {
+                if trimmed.is_empty() && !ui.custom {
+                    ui.beside = "_processed".into();
+                    s.output.suffix = Some("_processed".into());
+                    Ok(false)
+                } else if dropmill_core::valid_name(value) || (ui.custom && value.is_empty()) {
+                    if ui.custom {
+                        ui.common = value.into();
+                    } else {
+                        ui.beside = value.into();
+                    }
+                    s.output.suffix = Some(value.into());
+                    Ok(false)
+                } else {
+                    Err(FieldError::Key("errors.invalid_suffix"))
+                }
+            }
+            _ if trimmed.is_empty() => {
+                s.reset_field(key);
+                Ok(false)
+            }
+            _ => s
+                .change(key, trimmed)
+                .map_err(|e| FieldError::Message(format!("{e:#}"))),
+        };
+        match result {
+            Ok(adjusted) => {
+                ui.errors.remove(key);
+                ui.adjusted = adjusted;
+                if key == "quality" {
+                    for related in ["jpeg-quality", "webp-quality", "crf", "qscale", "bitrate"] {
+                        ui.clear_field_state(related);
+                    }
+                }
+                if adjusted {
+                    for related in ["crf", "bitrate", "qscale"] {
+                        if key != related {
+                            ui.clear_field_state(related);
+                        }
+                    }
+                }
+                self.launch(Action::Update);
+            }
+            Err(err) => {
+                ui.errors.insert(key, err);
+            }
+        }
+    }
+
     fn reset(&mut self) {
         self.report = TaskReport {
             rows: (0..self.inputs.files.len())
@@ -320,8 +505,9 @@ impl Tab {
         };
         self.plan = None;
         self.sources.clear();
-        self.refresh()
+        self.refresh();
     }
+
     pub fn launch(&mut self, action: Action) {
         if self.busy() {
             if !self.running() {
@@ -329,7 +515,7 @@ impl Tab {
                     Action::Import(paths) => self.runner.pending.push_back(paths),
                     Action::Update => {
                         self.runner.refresh = true;
-                        self.revision += 1
+                        self.revision += 1;
                     }
                     _ => {}
                 }
@@ -370,7 +556,7 @@ impl Tab {
             vec![]
         };
         if !retry {
-            self.reset()
+            self.reset();
         }
         self.report.status = None;
         self.report.message.clear();
@@ -439,7 +625,7 @@ impl Tab {
                 let events = send.clone();
                 let mut probing = Task::new(move |event| {
                     if let Event::Phase(Some(i), phase) = event {
-                        events(Message::Event(Event::Phase(Some(map[i]), phase)))
+                        events(Message::Event(Event::Phase(Some(map[i]), phase)));
                     }
                 });
                 probing.cancel = task.cancel.clone();
@@ -461,28 +647,29 @@ impl Tab {
                 p.execute(&task).map(Some)
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .map_err(|_| "Worker panic".to_string())
+                .map_err(|_| tr("errors.worker_panic"))
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
-            send(Message::End(result))
+            send(Message::End(result));
         });
     }
+
     pub fn poll(&mut self) {
-        let Some(w) = self.runner.worker.take() else {
+        let Some(worker) = self.runner.worker.take() else {
             return;
         };
-        let idx = |i: usize| w.indices.get(i).copied().unwrap_or(i);
+        let idx = |i: usize| worker.indices.get(i).copied().unwrap_or(i);
         let mut changed = false;
-        for msg in w.rx.try_iter() {
+        for msg in worker.rx.try_iter() {
             // Progress-only batches can update totals without revisiting the list.
             changed |= !matches!(msg, Message::Event(Event::Progress(..)));
             match msg {
                 Message::Imported(inputs, notices) => {
                     let added = inputs.files.len() - self.inputs.files.len();
                     if !notices.is_empty() {
-                        self.notices.push_back((added, notices))
+                        self.notices.push_back((added, notices));
                     }
                     self.inputs = inputs;
-                    self.reset()
+                    self.reset();
                 }
                 Message::Reused(n) => self.report.read = n,
                 Message::Sources(s) => {
@@ -491,18 +678,18 @@ impl Tab {
                     self.report.duration = s.iter().filter_map(|s| s.info.as_ref()?.seconds).sum();
                     self.sources = s;
                     for row in &mut self.report.rows {
-                        row.phase = Phase::Idle
+                        row.phase = Phase::Idle;
                     }
                 }
                 Message::Plan(p) => {
-                    if w.revision == self.revision {
-                        self.plan = Some(p)
+                    if worker.revision == self.revision {
+                        self.plan = Some(p);
                     }
                 }
                 Message::Event(Event::Phase(i, phase)) => {
                     self.runner.phase = phase;
                     if phase == Phase::Probing {
-                        self.report.read += 1
+                        self.report.read += 1;
                     }
                     if let Some(i) = i {
                         let n = if matches!(phase, Phase::Probing | Phase::Waiting)
@@ -513,7 +700,7 @@ impl Tab {
                             idx(i)
                         };
                         if let Some(row) = self.report.rows.get_mut(n) {
-                            row.phase = phase
+                            row.phase = phase;
                         }
                     }
                 }
@@ -524,18 +711,18 @@ impl Tab {
                 Message::Event(Event::Finished(r)) => {
                     if self.tool().unwrap().map() {
                         let i = idx(r.index);
-                        self.report.rows[i].result = Some(r)
+                        self.report.rows[i].result = Some(r);
                     } else {
                         self.report.message = r.message.clone();
-                        self.report.artifact = Some(r)
+                        self.report.artifact = Some(r);
                     }
                 }
                 Message::End(result) => {
                     self.runner.phase = Phase::Idle;
-                    self.report.elapsed = w.started.elapsed().as_secs();
+                    self.report.elapsed = worker.started.elapsed().as_secs();
                     for row in &mut self.report.rows {
                         if row.phase != Phase::Failed {
-                            row.phase = Phase::Idle
+                            row.phase = Phase::Idle;
                         }
                     }
                     match result {
@@ -553,36 +740,36 @@ impl Tab {
                                 } else {
                                     r.status
                                 },
-                            )
+                            );
                         }
                         Err(e) => {
                             self.report.message = e;
-                            if w.cancel.stopped() {
-                                self.report.status = Some(Status::Cancelled)
-                            } else if w.executing {
-                                self.report.status = Some(Status::Failed)
+                            if worker.cancel.stopped() {
+                                self.report.status = Some(Status::Cancelled);
+                            } else if worker.executing {
+                                self.report.status = Some(Status::Failed);
                             }
                         }
                         _ => {}
                     }
                     self.refresh();
-                    if w.cancel.stopped() {
+                    if worker.cancel.stopped() {
                         self.runner.pending.clear();
-                        self.runner.refresh = false
+                        self.runner.refresh = false;
                     }
                     if let Some(paths) = self.runner.pending.pop_front() {
                         self.runner.refresh = false;
-                        self.launch(Action::Import(paths))
+                        self.launch(Action::Import(paths));
                     } else if std::mem::take(&mut self.runner.refresh) {
-                        self.launch(Action::Update)
+                        self.launch(Action::Update);
                     }
                     return;
                 }
             }
         }
         if changed {
-            self.refresh()
+            self.refresh();
         }
-        self.runner.worker = Some(w)
+        self.runner.worker = Some(worker);
     }
 }

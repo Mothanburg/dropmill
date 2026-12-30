@@ -9,7 +9,7 @@ fn import_sort_origin_and_rejections() {
     fs::create_dir_all(a.join("nested")).unwrap();
     fs::create_dir(&b).unwrap();
     for name in ["10.JPG", "1.jpg", "2.jpg", "ignore.txt", "nested/20.jpg"] {
-        fs::write(a.join(name), []).unwrap()
+        fs::write(a.join(name), []).unwrap();
     }
     fs::write(b.join("3.jpg"), []).unwrap();
     #[cfg(unix)]
@@ -48,7 +48,7 @@ fn import_sort_origin_and_rejections() {
         [a.join("章节 2.pdf")]
     );
     inputs.retain(|_| false);
-    assert_eq!(inputs.origin, None)
+    assert_eq!(inputs.origin, None);
 }
 #[test]
 fn names_preserve_and_never_alias_sources() {
@@ -79,7 +79,7 @@ fn names_preserve_and_never_alias_sources() {
     assert!(out.targets(&inputs, true, "mp4").is_err());
     out.dir = None;
     out.suffix = Some(String::new());
-    assert!(out.targets(&inputs, true, "mp4").is_err())
+    assert!(out.targets(&inputs, true, "mp4").is_err());
 }
 #[test]
 fn reservations_renumber_on_external_race_and_clean_up() {
@@ -120,7 +120,7 @@ fn cancelled_waiter_releases_its_queue_position() {
     let (tx, rx) = std::sync::mpsc::channel();
     let waiting = Task::new(move |e| {
         if matches!(e, Event::Phase(..)) {
-            tx.send(()).unwrap()
+            tx.send(()).unwrap();
         }
     });
     std::thread::scope(|scope| {

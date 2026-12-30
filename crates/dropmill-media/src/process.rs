@@ -1,6 +1,7 @@
 use crate::{Media, formats::*};
 use anyhow::{Context, Result, bail, ensure};
 use dropmill_core::{Event, PROBES, Task, threads};
+use dropmill_i18n::{t, tr};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
@@ -20,17 +21,13 @@ pub fn run(
 ) -> Result<Vec<u8>> {
     task.cancel.check()?;
     let start = Instant::now();
+    let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| {
-            format!(
-                "无法启动 {}，请检查 FFmpeg 安装目录",
-                cmd.get_program().to_string_lossy()
-            )
-        })?;
+        .with_context(|| t!("errors.cannot_launch_binary", bin = program.as_str()))?;
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
     let task2 = task.clone();
@@ -47,12 +44,10 @@ pub fn run(
                     task2.emit(Event::Progress(idx, (t / 1e6 / duration).clamp(0., 1.)));
                 }
             }
+        } else if discard {
+            std::io::copy(&mut reader, &mut std::io::sink())?;
         } else {
-            if discard {
-                std::io::copy(&mut reader, &mut std::io::sink())?;
-            } else {
-                reader.read_to_end(&mut data)?;
-            }
+            reader.read_to_end(&mut data)?;
         }
         Ok(data)
     });
@@ -87,20 +82,17 @@ pub fn run(
     let detail = stderr.join().unwrap_or_default();
     let data = stdout
         .join()
-        .map_err(|_| anyhow::anyhow!("读取进程输出失败"))??;
+        .map_err(|_| anyhow::anyhow!("{}", tr("errors.read_process_output_failed")))??;
     task.cancel.check()?;
-    ensure!(!expired, "媒体探测超时");
+    ensure!(!expired, "{}", tr("errors.probe_timeout"));
     let status = status?;
-    ensure!(
-        status.success(),
-        "{} {status} {detail}",
-        cmd.get_program().to_string_lossy()
-    );
+    ensure!(status.success(), "{program} {status} {detail}");
     Ok(data)
 }
 
 type EncoderCache = HashMap<(PathBuf, String, String, String, bool), Vec<String>>;
 static CACHE: LazyLock<Mutex<EncoderCache>> = LazyLock::new(Default::default);
+
 impl Media {
     pub fn command(&self, bin: &str) -> Command {
         let name = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
@@ -117,6 +109,7 @@ impl Media {
         cmd.args(["-v", "error"]);
         cmd
     }
+
     pub fn ffmpeg(&self) -> Command {
         let mut cmd = self.command("ffmpeg");
         cmd.args([
@@ -142,9 +135,14 @@ impl Media {
             .next()
             .unwrap_or_default()
             .to_owned();
-        ensure!(version.contains(bin), "Invalid {bin} executable");
+        ensure!(
+            version.contains(bin),
+            "{}",
+            t!("errors.invalid_executable", bin = bin)
+        );
         Ok(version)
     }
+
     pub fn encoders(
         &self,
         format: Container,
@@ -234,7 +232,14 @@ impl Media {
             task.cancel.check()?;
         }
         if available.is_empty() {
-            bail!("No usable encoder for {} / {}", format.ext, codec.id)
+            bail!(
+                "{}",
+                t!(
+                    "errors.no_usable_encoder",
+                    format = format.ext,
+                    codec = codec.id
+                )
+            );
         }
         CACHE.lock().unwrap().insert(key, available.clone());
         Ok(available)

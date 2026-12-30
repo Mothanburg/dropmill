@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a UI glitch, crash, or media processing issue in DropMill
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report a bug! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System
+      options:
+        - Linux (X11)
+        - Linux (Wayland)
+        - Windows x64
+        - macOS (Apple Silicon)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DropMill Version
+      placeholder: e.g. 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: ffmpeg
+    attributes:
+      label: FFmpeg Version (if applicable)
+      placeholder: Output of `ffmpeg -version` (first line)
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Affected Area / Tool
+      options:
+        - Desktop GUI (general)
+        - Images to PDF (image-to-pdf)
+        - Compress Videos (video-compress)
+        - Join Videos (video-concat)
+        - Video to WebP (video-to-webp)
+        - CLI (dropmill)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open DropMill and select ...
+        2. Drop ...
+        3. Adjust ...
+        4. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Details / Logs / Screenshots
+      description: Paste any error details copied from DropMill or CLI `--json` output, and drag screenshots if relevant.

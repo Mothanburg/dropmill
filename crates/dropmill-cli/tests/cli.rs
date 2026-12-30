@@ -27,7 +27,7 @@ fn headless_dry_run_stdin_and_invalid_options() {
     let temp = tempfile::tempdir().unwrap();
     let d = temp.path();
     for file in ["1.png", "10.png", "2.png"] {
-        image::RgbImage::new(3, 5).save(d.join(file)).unwrap()
+        image::RgbImage::new(3, 5).save(d.join(file)).unwrap();
     }
     let mut child = cli(d)
         .args([
@@ -62,7 +62,7 @@ fn headless_dry_run_stdin_and_invalid_options() {
                 .as_str()
                 .unwrap()
                 .ends_with(file)
-        )
+        );
     }
     json(
         cli(d)
@@ -249,7 +249,7 @@ fn media_matrix_partial_failure_webp_and_mixed_concat() {
                 .status()
                 .unwrap()
                 .success()
-        )
+        );
     };
     generate(&[
         "-display_rotation:v:0",

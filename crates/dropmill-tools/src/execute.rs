@@ -6,12 +6,13 @@ pub struct Report {
     pub status: Status,
     pub results: Vec<Outcome>,
 }
+
 impl ExecutionPlan {
     pub fn execute(&self, task: &Task) -> Result<Report> {
         task.cancel.check()?;
         let mut slots = Reservation::reserve(&self.bases)?;
         let workspace = tempfile::Builder::new().prefix("dropmill-").tempdir()?;
-        tracing::info!(task=task.id,tool=?self.tool,"开始执行");
+        tracing::info!(task = task.id, tool = ?self.tool, "Starting execution");
         let run = |i: usize, slot: &mut Reservation, code: &mut ErrorCode| -> Result<PathBuf> {
             task.cancel.check()?;
             let range = if self.tool.map() {
@@ -24,7 +25,7 @@ impl ExecutionPlan {
                 if let Some(error) = &src.error {
                     *code = ErrorCode::ProbeFailed;
                     task.phase(Some(n), Phase::Failed);
-                    anyhow::bail!("{} {error}", src.input.path.display())
+                    anyhow::bail!("{} {error}", src.input.path.display());
                 }
             }
             *code = ErrorCode::OutputFailed;

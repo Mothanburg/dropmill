@@ -42,6 +42,7 @@ pub enum Sort {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub fn natural(a: &Path, b: &Path) -> Ordering {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shlwapi")]
@@ -49,8 +50,10 @@ pub fn natural(a: &Path, b: &Path) -> Ordering {
         fn StrCmpLogicalW(a: *const u16, b: *const u16) -> i32;
     }
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    // Both pointers are valid, NUL-terminated UTF-16 for the duration of the call.
-    unsafe { StrCmpLogicalW(wide(a).as_ptr(), wide(b).as_ptr()) }
+    let lhs = wide(a);
+    let rhs = wide(b);
+    // SAFETY: Both pointers reference live, NUL-terminated UTF-16 slices for the duration of the call.
+    unsafe { StrCmpLogicalW(lhs.as_ptr(), rhs.as_ptr()) }
         .cmp(&0)
         .then(a.cmp(b))
 }
@@ -115,12 +118,12 @@ impl Inputs {
             ),
             Sort::Path => natural(&a.path, &b.path),
             Sort::Modified => a.modified.cmp(&b.modified),
-        })
+        });
     }
     pub fn retain(&mut self, keep: impl FnMut(&Input) -> bool) {
         self.files.retain(keep);
         if self.files.is_empty() {
-            self.origin = None
+            self.origin = None;
         }
     }
     pub fn append(
@@ -185,7 +188,7 @@ impl Inputs {
                 };
                 if skip_link(&meta) {
                     if e.file_type().is_dir() {
-                        entries.skip_current_dir()
+                        entries.skip_current_dir();
                     }
                     rejected.push(Notice {
                         path: p.into(),
@@ -224,7 +227,7 @@ impl Inputs {
                     path: root,
                     code: Skip::Empty,
                     reason: "empty directory".into(),
-                })
+                });
             }
             group.sort_by(|a, b| natural(&a.path, &b.path));
             batch.extend(group);
@@ -232,10 +235,10 @@ impl Inputs {
         if gui {
             batch.sort_by(|a, b| {
                 natural(&a.source, &b.source).then_with(|| natural(&a.path, &b.path))
-            })
+            });
         }
         if self.origin.is_none() {
-            self.origin = batch.first().map(|f| f.source.clone())
+            self.origin = batch.first().map(|f| f.source.clone());
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         for file in &mut batch {

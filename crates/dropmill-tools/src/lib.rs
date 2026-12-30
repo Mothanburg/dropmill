@@ -8,8 +8,9 @@ mod video_compress;
 mod video_concat;
 mod video_to_webp;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use dropmill_core::*;
+use dropmill_i18n::tr;
 use dropmill_media::{Info, Media, formats::*};
 pub use execute::Report;
 use rayon::prelude::*;
@@ -25,6 +26,7 @@ pub use image_to_pdf::IMAGE_TO_PDF;
 pub use video_compress::VIDEO_COMPRESS;
 pub use video_concat::VIDEO_CONCAT;
 pub use video_to_webp::VIDEO_TO_WEBP;
+
 pub const TOOLS: &[Tool] = &[
     VIDEO_COMPRESS,
     VIDEO_TO_WEBP,
@@ -36,11 +38,12 @@ pub const TOOLS: &[Tool] = &[
     examples::UPPER,
 ];
 
-const IMAGES_EXT: &[&str] = &["jpg", "jpeg", "jfif", "png", "bmp", "tiff", "tif", "webp"];
-const VIDEO_EXT: &[&str] = &[
+pub const IMAGES_EXT: &[&str] = &["jpg", "jpeg", "jfif", "png", "bmp", "tiff", "tif", "webp"];
+pub const VIDEO_EXT: &[&str] = &[
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "ts", "mts", "m2ts", "mpeg", "mpg", "wmv", "flv",
     "3gp", "ogv", "vob", "mxf",
 ];
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub enum Size {
     #[default]
@@ -48,6 +51,7 @@ pub enum Size {
     Original,
     Pixels(u32),
 }
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
 pub enum Rate {
     #[default]
@@ -55,6 +59,7 @@ pub enum Rate {
     Original,
     Fps(f64),
 }
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub enum Quality {
     Small,
@@ -62,11 +67,23 @@ pub enum Quality {
     Balanced,
     High,
 }
+
 impl Quality {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Balanced, Self::High];
+
     pub fn select<T: Copy>(self, values: [T; 3]) -> T {
         values[self as usize]
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Balanced => "balanced",
+            Self::High => "high",
+        }
+    }
 }
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Source {
     pub input: Input,
@@ -74,9 +91,11 @@ pub struct Source {
     pub error: Option<String>,
     pub error_code: Option<ErrorCode>,
 }
+
 pub fn probe(files: &[Input], settings: &Settings, task: &Task) -> Result<Vec<Source>> {
     probe_from(files, settings, task, 0)
 }
+
 pub fn probe_from(
     files: &[Input],
     settings: &Settings,
@@ -126,6 +145,21 @@ pub struct Item {
     pub warning: Option<String>,
     pub output: PathBuf,
 }
+
+/// Structured non-parameter batch diagnostics produced during planning.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PlanSummary {
+    pub canvas_width: Option<u32>,
+    pub canvas_height: Option<u32>,
+    pub canvas_fps: Option<f64>,
+    pub padded: usize,
+    pub silent: usize,
+    pub estimated_frames: Option<u64>,
+    pub portrait_median: Option<u32>,
+    pub landscape_median: Option<u32>,
+    pub concat_horizontal: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ExecutionPlan {
     pub tool: Tool,
@@ -133,7 +167,7 @@ pub struct ExecutionPlan {
     #[serde(skip)]
     recipe: Arc<dyn Recipe>,
     #[serde(skip)]
-    pub hints: Vec<Hint>,
+    pub summary: PlanSummary,
     pub jobs: usize,
     pub media: Media,
     pub available: Vec<String>,
@@ -143,6 +177,7 @@ pub struct ExecutionPlan {
     #[serde(skip)]
     bases: Vec<PathBuf>,
 }
+
 fn median(mut values: Vec<u32>) -> Option<u32> {
     values.sort_unstable();
     let n = values.len();
@@ -151,9 +186,11 @@ fn median(mut values: Vec<u32>) -> Option<u32> {
     }
     Some(values[n / 2].midpoint(values[(n - 1) / 2]))
 }
+
 fn even(x: u32) -> u32 {
     (x / 2 * 2).max(2)
 }
+
 fn fit(m: &Info, side: u32, long: bool) -> (u32, u32) {
     let edge = if long {
         m.width.max(m.height)
@@ -167,12 +204,14 @@ fn fit(m: &Info, side: u32, long: bool) -> (u32, u32) {
     };
     (dim(m.width), dim(m.height))
 }
+
 impl ExecutionPlan {
     /// Retrying a subset must keep the roots and directory numbering of the full batch.
     pub fn subset(mut self, indices: &[usize]) -> Result<Self> {
         ensure!(
             self.tool.map() && !indices.is_empty() && indices.iter().all(|&i| i < self.items.len()),
-            "无效重试范围"
+            "{}",
+            tr("errors.invalid_retry_scope")
         );
         self.items = indices.iter().map(|&i| self.items[i].clone()).collect();
         self.outputs = indices.iter().map(|&i| self.outputs[i].clone()).collect();
@@ -180,6 +219,7 @@ impl ExecutionPlan {
         Ok(self)
     }
 }
+
 pub fn plan(
     inputs: &Inputs,
     sources: &[Source],
@@ -194,7 +234,8 @@ pub fn plan(
                 .iter()
                 .map(|i| &i.path)
                 .eq(sources.iter().map(|m| &m.input.path)),
-        "没有输入或探测结果已过期"
+        "{}",
+        tr("errors.no_inputs_or_stale_probe")
     );
     let tool = s.tool();
     let bases = s.output.targets(inputs, tool.map(), s.extension())?;
@@ -222,7 +263,7 @@ pub fn plan(
             .iter()
             .map(|f| (f.key, s.value(f.key).to_owned()))
             .collect(),
-        hints: recipe.recommend(sources),
+        summary: PlanSummary::default(),
         jobs: s.jobs.min(workers()),
         media: s.media.clone(),
         items,
