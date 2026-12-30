@@ -1,0 +1,23 @@
+[package]
+name = "dropmill-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "DropMill 命令行，批量处理图片和视频"
+publish = false
+[[bin]]
+name = "dropmill"
+path = "src/main.rs"
+[dependencies]
+dropmill-core = { path = "../dropmill-core" }
+dropmill-media = { path = "../dropmill-media" }
+dropmill-tools = { path = "../dropmill-tools" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+image.workspace = true
