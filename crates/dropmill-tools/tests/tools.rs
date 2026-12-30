@@ -30,15 +30,15 @@ fn pdf_order_manual_quality_and_concurrent_commits() {
             &Cancel::default(),
         )
         .unwrap();
-    let mut s = Settings::new(Tool::Im2pdf);
+    let mut s = Settings::new(IMAGE_TO_PDF);
     let p = pdf(&inputs, &s);
     assert_eq!(
         p.items.iter().map(|i| i.width).collect::<Vec<_>>(),
         [300, 100, 100, 100]
     );
     assert_eq!(p.items[0].quality, Some(75));
-    s.size = Size::Pixels(720);
-    s.quality = Quality::High;
+    s.change("size", "720").unwrap();
+    s.change("quality", "high").unwrap();
     let manual = pdf(&inputs, &s);
     assert_eq!(manual.items[3].width, 720);
     assert_eq!(manual.items[0].quality, Some(88));
@@ -112,4 +112,27 @@ fn rotation_fractional_rate_and_hdr() {
     assert!(audio && hdr);
     assert_eq!(seconds, Some(1.5));
     assert!((fps.unwrap() - 29.97).abs() < 0.001)
+}
+
+#[test]
+fn format_linkage_preserves_compatible_choices_and_rejects_conflicts() {
+    let mut s = Settings::new(VIDEO_CONCAT);
+    s.change("codec", "h265").unwrap();
+    s.change("audio", "none").unwrap();
+    s.set_path(std::path::Path::new("movie.MOV"), true).unwrap();
+    assert_eq!(s.extension(), "mov");
+    assert_eq!(s.value("codec"), "h265");
+    assert!(s.change("format", "avi").unwrap());
+    assert_eq!(s.value("codec"), "mpeg4");
+    assert_eq!(s.value("audio"), "none");
+    assert!(s.change("crf", "20").is_err());
+    s.change("qscale", "3").unwrap();
+    assert!(s.change("format", "mkv").unwrap());
+    assert_eq!(s.value("qscale"), "auto");
+    assert!(s.set_path(std::path::Path::new("out.gif"), true).is_err());
+    assert_eq!(s.extension(), "mkv");
+    let mut pdf = Settings::new(IMAGE_TO_PDF);
+    assert!(pdf.set_path(std::path::Path::new("out.mov"), true).is_err());
+    assert!(pdf.change("jpeg-quality", "101").is_err());
+    assert_eq!(pdf.value("jpeg-quality"), "auto")
 }

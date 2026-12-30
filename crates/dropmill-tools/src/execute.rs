@@ -12,7 +12,7 @@ impl ExecutionPlan {
         let mut slots = Reservation::reserve(&self.bases)?;
         let workspace = tempfile::Builder::new().prefix("dropmill-").tempdir()?;
         tracing::info!(task=task.id,tool=?self.tool,"开始执行");
-        let run = |i: usize, slot: &mut Reservation| -> Result<PathBuf> {
+        let run = |i: usize, slot: &mut Reservation, code: &mut ErrorCode| -> Result<PathBuf> {
             task.cancel.check()?;
             let range = if self.tool.map() {
                 i..i + 1
@@ -22,40 +22,31 @@ impl ExecutionPlan {
             for n in range {
                 let src = &self.items[n].source;
                 if let Some(error) = &src.error {
-                    task.phase(Some(n), "失败");
+                    *code = ErrorCode::ProbeFailed;
+                    task.phase(Some(n), Phase::Failed);
                     anyhow::bail!("{} {error}", src.input.path.display())
                 }
             }
+            *code = ErrorCode::OutputFailed;
             let mut tmp = slot.temporary()?;
-            match self.tool {
-                Tool::Im2pdf => self.pdf(task, &mut tmp)?,
-                Tool::Vcat => self.merge(task, workspace.path(), tmp.path())?,
-                _ => self
-                    .convert(i, task, tmp.path())
-                    .with_context(|| self.items[i].source.input.path.display().to_string())?,
-            }
+            *code = ErrorCode::ProcessingFailed;
+            self.recipe
+                .execute(self, i, task, workspace.path(), &mut tmp)?;
+            task.phase(self.tool.map().then_some(i), Phase::Committing);
+            *code = ErrorCode::OutputFailed;
             slot.commit(tmp, &task.cancel)
         };
         let job = |(index, slot): (usize, &mut Reservation)| {
-            let result = match run(index, slot) {
+            let mut code = ErrorCode::ProcessingFailed;
+            let result = match run(index, slot, &mut code) {
                 Ok(output) => {
                     let bytes = fs::metadata(&output).map_or(0, |m| m.len());
-                    let mut message = String::new();
-                    if self.tool == Tool::Vzip {
-                        let before = self.items[index].source.input.bytes;
-                        message = format!(
-                            "{} → {} B ({:+.1}%)",
-                            before,
-                            bytes,
-                            (bytes as f64 / before.max(1) as f64 - 1.) * 100.
-                        );
-                        if bytes > before {
-                            message.insert_str(0, "⚠ 体积增加 ")
-                        }
-                    }
+                    let message =
+                        (self.tool.0.result_summary)(self.items[index].source.input.bytes, bytes);
                     Outcome {
                         index,
                         status: Status::Success,
+                        error_code: None,
                         output: Some(output),
                         bytes,
                         message,
@@ -69,6 +60,11 @@ impl ExecutionPlan {
                         Status::Failed
                     },
                     output: None,
+                    error_code: Some(if task.cancel.stopped() {
+                        ErrorCode::Cancelled
+                    } else {
+                        code
+                    }),
                     bytes: 0,
                     message: format!("{e:#}"),
                 },

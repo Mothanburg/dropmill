@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, ensure};
-use clap::{Args, Parser, Subcommand};
+use anyhow::{Result, ensure};
+use clap::{Arg, ArgMatches, Args, Command, FromArgMatches};
 use dropmill_core::*;
 use dropmill_tools::*;
 use serde_json::json;
@@ -9,262 +9,129 @@ use std::{
     process::ExitCode,
 };
 
-#[derive(Parser)]
-#[command(
-    name = "dropmill",
-    version,
-    about = "DropMill · 批量文件处理",
-    after_help = "使用 dropmill <命令> --help 查看参数"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
+fn zh() -> bool {
+    static ZH: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| sys_locale::get_locale().is_some_and(|l| l.starts_with("zh")));
+    *ZH
 }
-#[derive(Subcommand)]
-enum Commands {
-    /// 按输入顺序合成多页 PDF
-    Im2pdf {
-        #[command(flatten)]
-        common: Common,
-        #[arg(
-            long,
-            alias = "width",
-            default_value = "auto",
-            help = "显示宽度 auto / original / 像素"
-        )]
-        size: String,
-        #[arg(long)]
-        jpeg_quality: Option<u8>,
-    },
-    /// 视频压缩，每个输入生成一个视频
-    Vzip {
-        #[command(flatten)]
-        common: Common,
-        #[command(flatten)]
-        map: Map,
-        #[command(flatten)]
-        video: Video,
-    },
-    /// 规范化画布和音频后按顺序拼接
-    Vcat {
-        #[command(flatten)]
-        common: Common,
-        #[command(flatten)]
-        video: Video,
-        #[arg(long,default_value="auto",value_parser=["auto","portrait","landscape"])]
-        orientation: String,
-    },
-    /// 视频转 WebP 动图
-    V2webp {
-        #[command(flatten)]
-        common: Common,
-        #[command(flatten)]
-        map: Map,
-        #[arg(long, default_value = "auto", help = "长边 auto / original / 像素")]
-        max_side: String,
-        #[arg(long, default_value = "auto", help = "auto / original / 帧率")]
-        fps: String,
-        #[arg(long = "loop", default_value_t = 0, help = "循环次数，0 表示无限")]
-        loops: u16,
-        #[arg(long)]
-        webp_quality: Option<u8>,
-        #[arg(long, default_value = "drawing")]
-        preset: String,
-    },
+fn tr(zh_label: &'static str, en: &'static str) -> &'static str {
+    Label(zh_label, en).get(zh())
 }
+
 #[derive(Args)]
 struct Common {
-    /// 输入文件或目录，显式路径按参数顺序
+    #[arg(help=tr("输入文件或目录，显式路径按参数顺序","Files or folders, in the given order"))]
     paths: Vec<PathBuf>,
-    #[arg(short, long, help = "合成文件或批处理输出目录")]
+    #[arg(short, long, help=tr("合成文件或批处理输出目录","Output file or batch directory"))]
     output: Option<PathBuf>,
-    #[arg(short, long)]
+    #[arg(short, long,help=tr("递归读取子目录","Include subfolders"))]
     recursive: bool,
     #[arg(long,default_value="listed",value_parser=["listed","name","path","modified"])]
     sort: String,
-    #[arg(long)]
+    #[arg(long,help=tr("反转顺序","Reverse order"))]
     reverse: bool,
-    #[arg(long, help = "每行一个路径，- 从标准输入读取")]
+    #[arg(long, help=tr("每行一个路径，- 从标准输入读取","One path per line, use - for stdin"))]
     files_from: Option<PathBuf>,
-    #[arg(short, long)]
+    #[arg(short, long,help=tr("并行度","Worker limit"))]
     jobs: Option<usize>,
-    #[arg(short = 'n', long, help = "预览计划，不写出文件")]
+    #[arg(short = 'n', long, help=tr("预览计划，不写出文件","Show the plan without writing output"))]
     dry_run: bool,
-    #[arg(long)]
+    #[arg(long,help=tr("输出 JSON","Print JSON"))]
     json: bool,
-    #[arg(long)]
+    #[arg(long,help=tr("隐藏进度","Hide progress"))]
     quiet: bool,
-    #[arg(long,default_value="balanced",value_parser=["small","balanced","high"])]
-    quality: String,
-    #[arg(long, help = "包含 ffmpeg 和 ffprobe 的目录")]
+    #[arg(long, help=tr("包含 ffmpeg 和 ffprobe 的目录","Directory containing ffmpeg and ffprobe"))]
     ffmpeg_dir: Option<PathBuf>,
 }
 #[derive(Args)]
 struct Map {
-    #[arg(long, help = "源旁默认 _processed，指定目录默认空")]
+    #[arg(long, help=tr("源旁默认 _processed，指定目录默认空","Defaults to _processed beside inputs, empty in a separate folder"))]
     suffix: Option<String>,
-    #[arg(long, requires = "output")]
+    #[arg(long, requires = "output",help=tr("保留来源目录结构","Preserve source folders"))]
     preserve_dirs: bool,
 }
-#[derive(Args)]
-struct Video {
-    #[arg(long,value_parser=["mp4","mkv"])]
-    format: Option<String>,
-    #[arg(long,value_parser=["h264","h265"])]
-    codec: Option<String>,
-    #[arg(long, default_value = "auto", help = "短边 auto / original / 像素")]
-    size: String,
-    #[arg(long, default_value = "auto", help = "auto / original (压缩) / 帧率")]
-    fps: String,
-    #[arg(long, default_value = "auto")]
-    encoder: String,
-    #[arg(long)]
-    no_audio: bool,
-    #[arg(long, help = "软件编码质量 0–51")]
-    crf: Option<u8>,
-    #[arg(long, default_value = "medium")]
-    preset: String,
+
+fn command() -> Command {
+    let mut cli = Command::new("dropmill")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about(tr("DropMill · 本地文件处理", "DropMill · Local file tools"))
+        .subcommand_required(true);
+    for &tool in TOOLS {
+        let d = tool.descriptor();
+        let mut cmd = Common::augment_args(Command::new(d.id).about(d.description.get(zh())));
+        if tool.map() {
+            cmd = Map::augment_args(cmd);
+        }
+        for f in d.parameter_spec {
+            let mut arg = Arg::new(f.key).long(f.key).help(f.label.get(zh()));
+            let values = f.all_choices();
+            if !values.is_empty() {
+                arg = arg.value_parser(values);
+            }
+            let hint = match f.kind {
+                Kind::Size => "auto|original|px",
+                Kind::Fps(true) => "auto|original|fps",
+                Kind::Fps(false) => "auto|fps",
+                _ => f.key,
+            };
+            arg = arg.value_name(hint);
+            let range = match f.kind {
+                Kind::Size => Some("2–32768 px".into()),
+                Kind::Fps(_) => Some("0 < fps ≤ 240".into()),
+                Kind::Number(lo, hi) => Some(format!("{lo}–{hi}")),
+                _ => None,
+            };
+            if let Some(range) = range {
+                arg = arg.help(format!("{} ({range})", f.label.get(zh())));
+            }
+            if let Kind::Audio = f.kind {
+                cmd = cmd.arg(
+                    Arg::new("no-audio")
+                        .help(tr("禁用音频", "Disable audio"))
+                        .long("no-audio")
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with(f.key),
+                );
+            }
+            cmd = cmd.arg(arg);
+        }
+        cli = cli.subcommand(cmd);
+    }
+    cli
 }
-impl Commands {
-    fn common(&self) -> &Common {
-        match self {
-            Self::Im2pdf { common, .. }
-            | Self::Vzip { common, .. }
-            | Self::Vcat { common, .. }
-            | Self::V2webp { common, .. } => common,
+fn settings(tool: Tool, args: &ArgMatches, c: &Common) -> Result<Settings> {
+    let mut s = Settings::new(tool);
+    for f in tool.0.parameter_spec {
+        if let Some(v) = args.get_one::<String>(f.key) {
+            s.values.insert(f.key, v.clone());
+        }
+        if matches!(f.kind, Kind::Audio) && args.get_flag("no-audio") {
+            s.values.insert(f.key, "none".into());
         }
     }
-    fn settings(&self) -> Result<Settings> {
-        let c = self.common();
-        let (tool, size, fps, map, video) = match self {
-            Self::Im2pdf { size, .. } => (Tool::Im2pdf, size, "auto", None, None),
-            Self::V2webp {
-                map, max_side, fps, ..
-            } => (Tool::V2webp, max_side, fps.as_str(), Some(map), None),
-            Self::Vzip { map, video, .. } => (
-                Tool::Vzip,
-                &video.size,
-                video.fps.as_str(),
-                Some(map),
-                Some(video),
-            ),
-            Self::Vcat { video, .. } => (
-                Tool::Vcat,
-                &video.size,
-                video.fps.as_str(),
-                None,
-                Some(video),
-            ),
+    s.media.directory = c.ffmpeg_dir.clone();
+    s.jobs = c.jobs.unwrap_or(s.jobs);
+    if tool.map() {
+        let m = Map::from_arg_matches(args)?;
+        s.output = Destination {
+            dir: c.output.clone(),
+            suffix: m.suffix,
+            preserve: m.preserve_dirs,
+            name: None,
         };
-        let mut s = Settings::new(tool);
-        s.size = match size.as_str() {
-            "auto" => Size::Auto,
-            "original" => Size::Original,
-            n => Size::Pixels(n.parse().context("无效尺寸")?),
-        };
-        s.rate = match fps {
-            "auto" => Rate::Auto,
-            "original" if tool != Tool::Vcat => Rate::Original,
-            n => Rate::Fps(n.parse().context("无效帧率")?),
-        };
-        s.quality = match c.quality.as_str() {
-            "high" => Quality::High,
-            "small" => Quality::Small,
-            _ => Quality::Balanced,
-        };
-        s.media.directory = c.ffmpeg_dir.clone();
-        s.jobs = c.jobs.unwrap_or(s.jobs);
-        if let Some(m) = map {
-            s.output = Destination {
-                dir: c.output.clone(),
-                suffix: m.suffix.clone(),
-                preserve: m.preserve_dirs,
-                name: None,
-            };
-            ensure!(
-                c.output.is_some() || m.suffix.as_ref().is_none_or(|v| valid_name(v)),
-                "需要有效的非空后缀"
-            )
-        } else if let Some(p) = &c.output {
-            s.output.dir = p
-                .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .map(Path::to_owned)
-                .or_else(|| Some(".".into()));
-            s.output.name = Some(
-                p.file_stem()
-                    .and_then(|x| x.to_str())
-                    .context("无效文件名")?
-                    .into(),
-            );
-        }
-        if let Some(v) = video {
-            let options = match &mut s.options {
-                ToolOptions::Merge { video, .. } | ToolOptions::Compress(video) => video,
-                _ => unreachable!(),
-            };
-            let ext = c
-                .output
-                .as_deref()
-                .filter(|_| !tool.map())
-                .and_then(Path::extension)
-                .and_then(|v| v.to_str());
-            options.format = v
-                .format
-                .clone()
-                .unwrap_or_else(|| ext.unwrap_or("mp4").to_lowercase());
-            if let Some(codec) = &v.codec {
-                options.codec = codec.clone()
-            }
-            options.audio = !v.no_audio;
-            options.crf = v.crf;
-            options.encoder = v.encoder.clone();
-            options.preset = v.preset.clone();
-        }
-        if !tool.map()
-            && let Some(ext) = c.output.as_deref().and_then(Path::extension)
-        {
-            ensure!(
-                ext.eq_ignore_ascii_case(s.extension()),
-                "文件扩展名与输出格式冲突"
-            )
-        }
-        match self {
-            Self::Im2pdf { jpeg_quality, .. } => {
-                s.options = ToolOptions::Pdf {
-                    jpeg: *jpeg_quality,
-                }
-            }
-            Self::V2webp {
-                webp_quality,
-                loops,
-                preset,
-                ..
-            } => {
-                s.options = ToolOptions::Webp {
-                    quality: *webp_quality,
-                    loops: *loops,
-                    preset: preset.clone(),
-                }
-            }
-            Self::Vcat { orientation, .. } => {
-                if let ToolOptions::Merge { portrait, .. } = &mut s.options {
-                    *portrait = match orientation.as_str() {
-                        "portrait" => Some(true),
-                        "landscape" => Some(false),
-                        _ => None,
-                    }
-                }
-            }
-            _ => {}
-        }
         ensure!(
-            !c.paths.is_empty() || c.files_from.is_some(),
-            "请指定输入路径或 --files-from"
+            c.output.is_some() || s.output.suffix.as_ref().is_none_or(|v| valid_name(v)),
+            "Invalid suffix"
         );
-        s.validate()?;
-        Ok(s)
+    } else if let Some(path) = &c.output {
+        s.set_path(path, false)?;
     }
+    ensure!(
+        !c.paths.is_empty() || c.files_from.is_some(),
+        "Provide inputs or --files-from"
+    );
+    s.validate()?;
+    Ok(s)
 }
 fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     let mut paths = c.paths.clone();
@@ -283,7 +150,7 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
         );
     }
     let mut inputs = Inputs::default();
-    let extensions = s.tool().descriptor().extensions;
+    let extensions = s.tool().descriptor().input_spec.extensions;
     let rejected = inputs.append(&paths, extensions, c.recursive, false, &task.cancel)?;
     for n in &rejected {
         if !c.quiet {
@@ -292,7 +159,8 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     }
     ensure!(
         !inputs.files.is_empty(),
-        "没有有效输入，支持 {}。{}",
+        "{} {}. {}",
+        tr("没有有效输入，支持", "No valid input. Supported formats"),
         extensions.join(", "),
         rejected.first().map_or(String::new(), |n| format!(
             "{} {}",
@@ -320,13 +188,15 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     }
     if c.dry_run {
         if c.json {
-            println!("{}", json!({"plan":plan,"rejected":rejected}))
+            println!(
+                "{}",
+                json!({"status":if sources.iter().any(|s|s.error.is_some()){"invalid_input"}else{"ready"},"plan":plan,"rejected":rejected})
+            )
         } else {
             println!(
-                "{} · {} · {:?} · {:?}",
+                "{} · {} · {:?}",
                 plan.tool.descriptor().id,
                 plan.encoder,
-                plan.quality,
                 plan.options
             );
             for item in &plan.items {
@@ -372,24 +242,33 @@ fn run(c: &Common, s: Settings, task: &Task) -> Result<u8> {
     })
 }
 fn main() -> ExitCode {
-    let args = match Cli::try_parse() {
-        Ok(cli) => cli.command,
+    let args = match command().try_get_matches() {
+        Ok(cli) => cli,
         Err(err) if err.use_stderr() && std::env::args_os().any(|a| a == "--json") => {
-            println!("{}", json!({"error":err.to_string(),"code":2}));
+            println!(
+                "{}",
+                json!({"error":err.to_string(),"code":2,"status":"invalid_arguments"})
+            );
             return ExitCode::from(2);
         }
         Err(err) => err.exit(),
     };
-    let c = args.common();
+    let (id, args) = args.subcommand().unwrap();
+    let tool = *TOOLS.iter().find(|t| t.0.id == id).unwrap();
+    let c = &Common::from_arg_matches(args).unwrap();
     let quiet = c.quiet;
     let task = Task::new(move |e| {
         if !quiet {
             match e {
                 Event::Phase(i, s) => eprintln!(
-                    "{} {s}",
-                    i.map_or(String::new(), |i| format!("[{}]", i + 1))
+                    "{} {}",
+                    i.map_or(String::new(), |i| format!("[{}]", i + 1)),
+                    s.label(zh())
                 ),
-                Event::Progress(i, p) => eprintln!("[{}] {:.1}%", i + 1, p * 100.),
+                Event::Progress(i, p) => eprintln!("[{}] {:.1}%", i + 1, (p * 100.).min(99.9)),
+                Event::Finished(r) if r.status == Status::Success => {
+                    eprintln!("[{}] 100%", r.index + 1)
+                }
                 Event::Finished(_) => {}
             }
         }
@@ -397,7 +276,10 @@ fn main() -> ExitCode {
     let cancel = task.cancel.clone();
     let error = |e: anyhow::Error, code: u8| {
         if c.json {
-            println!("{}", json!({"error":format!("{e:#}"),"code":code}))
+            println!(
+                "{}",
+                json!({"tool":id,"error":format!("{e:#}"),"code":code,"status":match code{2=>"invalid_arguments",130=>"cancelled",_=>"failed"}})
+            )
         } else {
             eprintln!("{e:#}")
         }
@@ -406,7 +288,7 @@ fn main() -> ExitCode {
     if let Err(e) = ctrlc::set_handler(move || cancel.stop()) {
         return error(e.into(), 1);
     }
-    let s = match args.settings() {
+    let s = match settings(tool, args, c) {
         Ok(v) => v,
         Err(e) => return error(e, 2),
     };

@@ -1,4 +1,4 @@
-use crate::Media;
+use crate::{Media, formats::*};
 use anyhow::{Context, Result, bail, ensure};
 use dropmill_core::{Event, PROBES, Task, threads};
 use std::{
@@ -99,7 +99,7 @@ pub fn run(
     Ok(data)
 }
 
-type EncoderCache = HashMap<(PathBuf, String), Vec<String>>;
+type EncoderCache = HashMap<(PathBuf, String, String, String, bool), Vec<String>>;
 static CACHE: LazyLock<Mutex<EncoderCache>> = LazyLock::new(Default::default);
 impl Media {
     pub fn command(&self, bin: &str) -> Command {
@@ -133,10 +133,41 @@ impl Media {
         ]);
         cmd
     }
-    pub fn encoders(&self, codec: &str, task: &Task) -> Result<Vec<String>> {
+
+    pub fn version(&self, bin: &str, task: &Task) -> Result<String> {
+        let mut cmd = self.command(bin);
+        cmd.arg("-version");
+        let version = String::from_utf8_lossy(&run(cmd, task, None, Some(10))?)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        ensure!(version.contains(bin), "Invalid {bin} executable");
+        Ok(version)
+    }
+    pub fn encoders(
+        &self,
+        format: Container,
+        codec: Codec,
+        audio: bool,
+        task: &Task,
+    ) -> Result<Vec<String>> {
+        let cmd = self.command("ffmpeg");
+        let exe = PathBuf::from(cmd.get_program());
+        let path = if self.directory.is_some() {
+            exe
+        } else {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .map(|d| d.join(&exe))
+                .find(|p| p.is_file())
+                .unwrap_or(exe)
+        };
         let key = (
-            self.command("ffmpeg").get_program().into(),
-            codec.to_owned(),
+            path.canonicalize().unwrap_or(path),
+            self.version("ffmpeg", task)?,
+            format.ext.into(),
+            codec.id.into(),
+            audio,
         );
         if let Some(v) = CACHE.lock().unwrap().get(&key) {
             return Ok(v.clone());
@@ -145,53 +176,65 @@ impl Media {
         let mut cmd = self.command("ffmpeg");
         cmd.args(["-hide_banner", "-encoders"]);
         let list = String::from_utf8_lossy(&run(cmd, task, None, Some(10))?).into_owned();
-        let mut candidates = vec![];
-        if codec == "webp" {
-            candidates.extend(["libwebp_anim".to_owned(), "libwebp".into()])
-        } else {
-            let prefix = if codec == "h265" { "hevc" } else { "h264" };
-            let families: &[&str] = match std::env::consts::OS {
-                "windows" => &["amf", "nvenc", "qsv"],
-                "linux" => &["nvenc", "qsv"],
-                "macos" => &["videotoolbox"],
-                _ => &[],
-            };
-            candidates.extend(families.iter().map(|f| format!("{prefix}_{f}")));
-            candidates.push(codec.replace('h', "libx"));
-        }
         let mut available = vec![];
-        for name in candidates {
+        let work = tempfile::tempdir()?;
+        for &name in codec.encoders {
             if !list
                 .lines()
-                .any(|s| s.split_whitespace().nth(1) == Some(&name))
+                .any(|s| s.split_whitespace().nth(1) == Some(name))
             {
                 continue;
             }
+            let _gpu = (backend(name) != Backend::Software)
+                .then(|| dropmill_core::HARDWARE.acquire(task, None))
+                .transpose()?;
             let mut sample = self.command("ffmpeg");
             sample.args([
+                "-y",
                 "-nostdin",
                 "-f",
                 "lavfi",
                 "-i",
-                "color=black:s=640x360:r=24",
-                "-frames:v",
-                "2",
-                "-threads",
-                "1",
-                "-c:v",
-                &name,
+                "color=black:s=640x360:r=24:d=0.25",
             ]);
+            if audio {
+                sample.args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=48000:cl=stereo:d=0.25",
+                    "-c:a",
+                    format.audio_encoder(),
+                ]);
+            }
+            sample.args(["-threads", "1", "-c:v", name]);
             if name == "libx265" {
                 sample.args(["-x265-params", "pools=1:log-level=error"]);
             }
-            sample.args(["-f", "null", "-"]);
-            if run(sample, task, None, Some(12)).is_ok() {
-                available.push(name)
+            format.mux(&mut sample, codec);
+            let path = work.path().join(format!("sample.{}", format.ext));
+            sample.arg(&path);
+            let encoded = run(sample, task, None, Some(12)).is_ok();
+            // ffprobe cannot reliably decode animated WebP. Check the RIFF
+            // header here and verify its exact length on the final output.
+            if encoded
+                && if codec.id == WEBP.id {
+                    std::fs::read(&path)
+                        .is_ok_and(|b| b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
+                } else {
+                    self.probe_in_slot(&path, task).is_ok_and(|m| {
+                        m.codec == codec.stream
+                            && m.audio == audio
+                            && (!audio || m.audio_codec.as_deref() == Some(format.audio))
+                    })
+                }
+            {
+                available.push(name.to_owned());
             }
             task.cancel.check()?;
         }
         if available.is_empty() {
-            bail!("没有可用的 {codec} 编码器")
+            bail!("No usable encoder for {} / {}", format.ext, codec.id)
         }
         CACHE.lock().unwrap().insert(key, available.clone());
         Ok(available)

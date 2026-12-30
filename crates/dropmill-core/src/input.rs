@@ -12,6 +12,8 @@ use walkdir::WalkDir;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Input {
+    #[serde(skip)]
+    pub id: u64,
     pub path: PathBuf,
     pub source: PathBuf,
     pub bytes: u64,
@@ -27,6 +29,7 @@ pub struct Inputs {
 #[derive(Debug, Clone, Serialize)]
 pub struct Notice {
     pub path: PathBuf,
+    pub code: Skip,
     pub reason: String,
 }
 
@@ -105,7 +108,7 @@ fn skip_link(meta: &fs::Metadata) -> bool {
 impl Inputs {
     pub fn sort(&mut self, sort: Sort) {
         self.files.sort_by(|a, b| match sort {
-            Sort::Listed => Ordering::Equal,
+            Sort::Listed => a.id.cmp(&b.id),
             Sort::Name => natural(
                 Path::new(a.path.file_name().unwrap()),
                 Path::new(b.path.file_name().unwrap()),
@@ -138,6 +141,7 @@ impl Inputs {
                 Err(e) => {
                     rejected.push(Notice {
                         path: path.clone(),
+                        code: Skip::Io,
                         reason: e.to_string(),
                     });
                     continue;
@@ -150,6 +154,7 @@ impl Inputs {
                 root.parent().unwrap_or(&root)
             };
             let mut group = vec![];
+            let before = rejected.len();
             let mut entries = WalkDir::new(&root)
                 .max_depth(if recursive { usize::MAX } else { 1 })
                 .into_iter();
@@ -160,6 +165,7 @@ impl Inputs {
                     Err(e) => {
                         rejected.push(Notice {
                             path: e.path().unwrap_or(path).into(),
+                            code: Skip::Io,
                             reason: e.to_string(),
                         });
                         continue;
@@ -171,6 +177,7 @@ impl Inputs {
                     Err(err) => {
                         rejected.push(Notice {
                             path: p.into(),
+                            code: Skip::Io,
                             reason: err.to_string(),
                         });
                         continue;
@@ -182,7 +189,8 @@ impl Inputs {
                     }
                     rejected.push(Notice {
                         path: p.into(),
-                        reason: "跳过链接".into(),
+                        code: Skip::Link,
+                        reason: "link".into(),
                     });
                     continue;
                 }
@@ -190,13 +198,14 @@ impl Inputs {
                     continue;
                 }
                 let ext = p.extension().unwrap_or_default().to_string_lossy();
-                let reason =
+                let code =
                     if !meta.is_file() || !extensions.iter().any(|v| ext.eq_ignore_ascii_case(v)) {
-                        "格式不支持"
+                        Skip::Unsupported
                     } else if !seen.insert(key(p)) {
-                        "重复路径"
+                        Skip::Duplicate
                     } else {
                         group.push(Input {
+                            id: 0,
                             path: p.into(),
                             source: source.into(),
                             bytes: meta.len(),
@@ -206,13 +215,15 @@ impl Inputs {
                     };
                 rejected.push(Notice {
                     path: p.into(),
-                    reason: reason.into(),
+                    code,
+                    reason: format!("{code:?}"),
                 });
             }
-            if directory && group.is_empty() {
+            if directory && group.is_empty() && before == rejected.len() {
                 rejected.push(Notice {
                     path: root,
-                    reason: "目录中无新增的支持文件".into(),
+                    code: Skip::Empty,
+                    reason: "empty directory".into(),
                 })
             }
             group.sort_by(|a, b| natural(&a.path, &b.path));
@@ -226,7 +237,21 @@ impl Inputs {
         if self.origin.is_none() {
             self.origin = batch.first().map(|f| f.source.clone())
         }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        for file in &mut batch {
+            file.id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.files.extend(batch);
         Ok(rejected)
     }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    Io,
+    Link,
+    Duplicate,
+    Unsupported,
+    Empty,
 }

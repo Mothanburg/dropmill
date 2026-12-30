@@ -10,6 +10,7 @@ publish = false
 name = "dropmill"
 path = "src/main.rs"
 [dependencies]
+sys-locale = "0.3"
 dropmill-core = { path = "../dropmill-core" }
 dropmill-media = { path = "../dropmill-media" }
 dropmill-tools = { path = "../dropmill-tools" }

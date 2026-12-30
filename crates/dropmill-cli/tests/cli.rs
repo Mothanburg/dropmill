@@ -31,7 +31,7 @@ fn headless_dry_run_stdin_and_invalid_options() {
     }
     let mut child = cli(d)
         .args([
-            "im2pdf",
+            "image-to-pdf",
             "10.png",
             "--files-from",
             "-",
@@ -66,14 +66,14 @@ fn headless_dry_run_stdin_and_invalid_options() {
     }
     json(
         cli(d)
-            .args(["im2pdf", "1.png", "--size", "0", "--json"])
+            .args(["image-to-pdf", "1.png", "--size", "0", "--json"])
             .output()
             .unwrap(),
         2,
     );
     assert_eq!(
         cli(d)
-            .args(["vzip", "--unknown"])
+            .args(["video-compress", "--unknown"])
             .output()
             .unwrap()
             .status
@@ -94,7 +94,7 @@ fn complete_book_or_no_book() {
     }
     let v = json(
         cli(d)
-            .args(["im2pdf", "批次 ' #1", "--json", "--quiet"])
+            .args(["image-to-pdf", "批次 ' #1", "--json", "--quiet"])
             .output()
             .unwrap(),
         0,
@@ -106,7 +106,7 @@ fn complete_book_or_no_book() {
     fs::write(src.join("坏.png"), "corrupt").unwrap();
     json(
         cli(d)
-            .args(["im2pdf", "批次 ' #1", "-o", "other.pdf", "--json"])
+            .args(["image-to-pdf", "批次 ' #1", "-o", "other.pdf", "--json"])
             .output()
             .unwrap(),
         1,
@@ -148,25 +148,95 @@ fn media_matrix_partial_failure_webp_and_mixed_concat() {
             code,
         )
     };
-    for format in ["mp4", "mkv"] {
-        for codec in ["h264", "h265"] {
+    for format in ["mp4", "mkv", "mov", "ts", "avi"] {
+        for &codec in if format == "avi" {
+            &["mpeg4"][..]
+        } else {
+            &["h264", "h265"][..]
+        } {
             let v = run(
                 &[
-                    "vzip", "a.mp4", "bad.mp4", "--format", format, "--codec", codec,
+                    "video-compress",
+                    "a.mp4",
+                    "bad.mp4",
+                    "--format",
+                    format,
+                    "--codec",
+                    codec,
                 ],
                 1,
             );
             assert_eq!(v["status"], "partial");
             assert_eq!(v["results"][0]["status"], "success");
             assert_eq!(v["results"][1]["status"], "failed");
+            let joined = run(
+                &[
+                    "video-concat",
+                    "a.mp4",
+                    "b.mkv",
+                    "--format",
+                    format,
+                    "--codec",
+                    codec,
+                ],
+                0,
+            );
+            for result in [&v, &joined] {
+                let file = result["results"][0]["output"].as_str().unwrap();
+                assert!(file.ends_with(format));
+                let decode = Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "error",
+                        "-xerror",
+                        "-i",
+                        file,
+                        "-enc_time_base:v",
+                        "demux",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(
+                    decode.status.success() && decode.stderr.is_empty(),
+                    "{}",
+                    String::from_utf8_lossy(&decode.stderr)
+                );
+                let probe = Command::new("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "frame=best_effort_timestamp",
+                        "-of",
+                        "csv=p=0",
+                        file,
+                    ])
+                    .output()
+                    .unwrap();
+                let times: Vec<i64> = String::from_utf8_lossy(&probe.stdout)
+                    .lines()
+                    .filter_map(|l| l.split(',').next()?.parse().ok())
+                    .collect();
+                assert!(
+                    probe.status.success()
+                        && times.len() >= 24
+                        && times.windows(2).all(|w| w[0] < w[1]),
+                    "{file}: {times:?}"
+                );
+            }
         }
     }
-    let v = run(&["v2webp", "b.mkv", "--max-side", "160"], 0);
+    let v = run(&["video-to-webp", "b.mkv", "--max-side", "160"], 0);
     assert_eq!(v["plan"]["items"][0]["fps"], 10.);
     let anim = fs::read(d.join("b_processed.webp")).unwrap();
     assert!(anim.windows(4).any(|x| x == b"ANIM"));
     for format in ["mp4", "mkv"] {
-        let v = run(&["vcat", "a.mp4", "b.mkv", "--format", format], 0);
+        let v = run(&["video-concat", "a.mp4", "b.mkv", "--format", format], 0);
         assert_eq!(v["plan"]["items"][0]["width"], 320);
         assert_eq!(v["plan"]["items"][1]["fps"], 24.);
     }
@@ -203,7 +273,7 @@ fn media_matrix_partial_failure_webp_and_mixed_concat() {
     ]);
     let v = run(
         &[
-            "vcat",
+            "video-concat",
             "rotate.mp4",
             "b.mkv",
             "vfr.mp4",
@@ -217,8 +287,8 @@ fn media_matrix_partial_failure_webp_and_mixed_concat() {
     );
     assert_eq!(v["plan"]["items"][0]["source"]["info"]["orientation"], 90);
     assert_eq!(v["plan"]["items"][0]["height"], 320);
-    run(&["vzip", "a.mp4", "--encoder", "missing"], 1);
-    run(&["vcat", "b.mkv", "bad.mp4", "-o", "broken.mp4"], 1);
+    run(&["video-compress", "a.mp4", "--encoder", "missing"], 1);
+    run(&["video-concat", "b.mkv", "bad.mp4", "-o", "broken.mp4"], 1);
     assert!(!d.join("broken.mp4").exists());
     assert!(!fs::read_dir(d).unwrap().any(|e| {
         e.unwrap()
@@ -275,7 +345,7 @@ fn interrupt_live_conversion_keeps_completed_item() {
     );
     let mut child = cli(d)
         .args([
-            "vzip",
+            "video-compress",
             "short.mp4",
             "long.mp4",
             "--json",
@@ -314,4 +384,55 @@ fn interrupt_live_conversion_keeps_completed_item() {
     assert!(d.join("short_processed.mp4").exists());
     assert!(!d.join("long_processed.mp4").exists());
     assert_eq!(fs::read_dir(d).unwrap().count(), 3);
+}
+
+#[test]
+fn generated_commands_validate_before_touching_media() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for args in [
+        &[
+            "video-concat",
+            "a.mp4",
+            "--format",
+            "avi",
+            "--codec",
+            "h264",
+        ][..],
+        &[
+            "video-concat",
+            "a.mp4",
+            "--format",
+            "mov",
+            "-o",
+            "merged.ts",
+        ],
+        &[
+            "video-compress",
+            "a.mp4",
+            "--format",
+            "avi",
+            "--audio",
+            "aac",
+        ],
+        &["video-compress", "a.mp4", "--bitrate", "800", "--crf", "16"],
+        &["video-compress", "a.mp4", "--format", "avi", "--crf", "16"],
+        &["video-to-webp", "a.mp4", "--fps", "NaN"],
+        &["image-to-pdf", "page.png", "-o", "invalid.zip"],
+    ] {
+        let v = json(cli(dir).args(args).arg("--json").output().unwrap(), 2);
+        assert_eq!(v["status"], "invalid_arguments");
+    }
+    let p = dir.join("a.png");
+    image::RgbImage::new(5, 6).save(&p).unwrap();
+    let v = json(
+        cli(dir)
+            .args(["image-to-pdf", "a.png", "-o", "book", "--json"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(v["plan"]["tool"], "image-to-pdf");
+    assert_eq!(v["plan"]["options"]["quality"], "balanced");
+    assert!(dir.join("book.pdf").is_file());
 }

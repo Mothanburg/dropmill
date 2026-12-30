@@ -1,552 +1,755 @@
 use super::*;
-use crate::view::{accent, button};
-use gpui_kit::Focusable as _;
-use gpui_kit::{Div, FontWeight, SharedString};
 
-fn section(title: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .mt_2()
-        .text_color(cx.theme().muted_foreground)
-        .font_weight(FontWeight::MEDIUM)
-        .child(title.into())
+use gpui_kit::component::{
+    IndexPath,
+    checkbox::Checkbox,
+    select::{SearchableVec, Select, SelectEvent, SelectState},
+    slider::{Slider, SliderEvent, SliderState},
+};
+use view::{icon, small_icon};
+type Choices = Entity<SelectState<SearchableVec<String>>>;
+#[derive(Default)]
+pub struct InspectorState {
+    pub inputs: HashMap<&'static str, Entity<InputState>>,
+    pub selects: HashMap<&'static str, (Vec<String>, Choices)>,
+    sliders: HashMap<&'static str, Entity<SliderState>>,
+    pub pending: HashMap<&'static str, u64>,
+    revision: u64,
+    errors: HashMap<&'static str, String>,
+    pub advanced: bool,
+    pub collapsed: bool,
+    pub drawer: bool,
+    directory: Option<PathBuf>,
+    beside: String,
+    common: String,
+    preserve: bool,
+    custom: bool,
+    adjusted: bool,
 }
-fn change(a: &mut Mill, f: impl FnOnce(&mut Settings)) {
-    let t = a.active();
-    if t.busy() {
-        return;
+impl InspectorState {
+    pub fn initial() -> Self {
+        Self {
+            beside: "_processed".into(),
+            ..Self::default()
+        }
     }
-    f(t.settings.as_mut().unwrap());
-    t.launch(Action::Update)
+    pub fn valid(&self) -> bool {
+        self.pending.is_empty()
+            && self.errors.is_empty()
+            && (!self.custom || self.directory.is_some())
+    }
+    pub fn refresh_language(&mut self) {
+        self.inputs
+            .retain(|k, _| self.pending.contains_key(k) || self.errors.contains_key(k));
+    }
+    fn reset(&mut self, k: &str) {
+        self.inputs.remove(k);
+        self.sliders.remove(k);
+        self.pending.remove(k);
+        self.errors.remove(k);
+    }
 }
-fn video(s: &mut Settings) -> &mut dropmill_tools::VideoOptions {
-    match &mut s.options {
-        ToolOptions::Compress(v) | ToolOptions::Merge { video: v, .. } => v,
-        _ => unreachable!(),
+impl Tab {
+    pub fn target(&self) -> PathBuf {
+        let Some(s) = &self.settings else {
+            return PathBuf::new();
+        };
+        let dir = s.output.dir.as_ref().or(self.inputs.origin.as_ref());
+        let name = s
+            .output
+            .name
+            .as_deref()
+            .or_else(|| dir?.file_name()?.to_str())
+            .unwrap_or("merged");
+        dir.cloned()
+            .unwrap_or_default()
+            .join(format!("{name}.{}", s.extension()))
     }
+    fn mode(&mut self, custom: bool) {
+        if self.running() {
+            return;
+        }
+        let ui = &mut self.inspector;
+        ui.custom = custom;
+        let s = self.doc.settings.as_mut().unwrap();
+        ui.reset("suffix");
+        ui.reset("directory");
+        s.output.dir = if custom { ui.directory.clone() } else { None };
+        s.output.suffix = Some(if custom {
+            ui.common.clone()
+        } else {
+            ui.beside.clone()
+        });
+        s.output.preserve = custom && ui.preserve;
+        if custom && ui.directory.is_none() {
+            ui.errors.insert("directory", "Choose a folder".into());
+        }
+        self.modified = true;
+        self.launch(Action::Update)
+    }
+    pub fn apply(&mut self, k: &'static str, v: &str) {
+        if self.running() {
+            return;
+        }
+        self.modified = true;
+        let ui = &mut self.inspector;
+        ui.pending.remove(k);
+        let s = self.doc.settings.as_mut().unwrap();
+        let result = match k {
+            "path" if v.is_empty() => {
+                s.output = Default::default();
+                Ok(false)
+            }
+            "path" => s.set_path(std::path::Path::new(v), true),
+            "directory" => {
+                let p = PathBuf::from(v);
+                if v.trim().is_empty() || p.is_file() {
+                    Err(anyhow::anyhow!("Choose a folder"))
+                } else {
+                    ui.directory = Some(p.clone());
+                    s.output.dir = Some(p);
+                    Ok(false)
+                }
+            }
+            "suffix" => {
+                if dropmill_core::valid_name(v) || (ui.custom && v.is_empty()) {
+                    if ui.custom {
+                        ui.common = v.into()
+                    } else {
+                        ui.beside = v.into()
+                    }
+                    s.output.suffix = Some(v.into());
+                    Ok(false)
+                } else {
+                    Err(anyhow::anyhow!("Invalid filename suffix"))
+                }
+            }
+            _ => s.change(k, v),
+        };
+        match result {
+            Ok(adjusted) => {
+                ui.errors.remove(k);
+                ui.adjusted = adjusted;
+                if k == "format" {
+                    ui.reset("path")
+                }
+                if adjusted {
+                    for key in ["crf", "bitrate", "qscale"] {
+                        if k != key {
+                            ui.reset(key)
+                        }
+                    }
+                }
+                if k == "quality" {
+                    ui.sliders.clear()
+                }
+                self.launch(Action::Update)
+            }
+            Err(e) => {
+                ui.errors.insert(k, format!("{e:#}"));
+            }
+        }
+    }
+}
+fn option(v: &str, zh: bool) -> String {
+    match v {
+        "h264" => "H.264 / AVC",
+        "h265" => "H.265 / HEVC",
+        "mpeg4" => "MPEG-4 Part 2",
+        "ts" => "MPEG-TS",
+        "mp4" | "mov" | "mkv" | "avi" | "mp3" | "aac" => return v.to_uppercase(),
+        "auto" => Label("自动", "Auto").get(zh),
+        "none" => Label("无音频", "No audio").get(zh),
+        "small" => Label("小体积", "Small").get(zh),
+        "balanced" => Label("均衡", "Balanced").get(zh),
+        "high" => Label("高质量", "High").get(zh),
+        "portrait" => Label("竖向", "Portrait").get(zh),
+        "landscape" => Label("横向", "Landscape").get(zh),
+        "default" if zh => "默认",
+        "picture" if zh => "图片",
+        "drawing" if zh => "绘画",
+        "photo" if zh => "照片",
+        "icon" if zh => "图标",
+        "text" if zh => "文字",
+        _ => v,
+    }
+    .to_string()
 }
 impl Mill {
-    pub(super) fn edit(
+    pub fn text_input(
         &mut self,
-        field: Field,
-        title: &str,
+        key: &'static str,
         value: String,
+        placeholder: &'static str,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.tab().busy() {
-            return;
+    ) -> Entity<InputState> {
+        if let Some(input) = self.tab().inspector.inputs.get(key) {
+            if !self.tab().inspector.pending.contains_key(key)
+                && !self.tab().inspector.errors.contains_key(key)
+                && input.read(cx).value() != value
+                && !input.focus_handle(cx).is_focused(w)
+            {
+                self.active().inspector.inputs.remove(key);
+            } else {
+                return input.clone();
+            }
         }
+        let id = self.tab().id;
+        let kind = self
+            .tab()
+            .settings
+            .as_ref()
+            .and_then(|s| s.field(key))
+            .map(|f| f.kind);
         let input = cx.new(|cx| {
-            let mut i = InputState::new(w, cx);
-            i.set_value(value, w, cx);
-            i
+            let input = InputState::new(w, cx)
+                .placeholder(placeholder)
+                .default_value(value);
+            match kind {
+                Some(Kind::Number(lo, hi)) => input.min(lo.into()).max(hi.into()).step(1.),
+                Some(Kind::Size) => input.min(2.).max(32768.).step(2.),
+                Some(Kind::Fps(_)) => input.min(0.001).max(240.).step(1.),
+                _ => input,
+            }
         });
-        input.read(cx).focus_handle(cx).focus(w, cx);
-        self.editing = Some(Edit {
-            field,
-            input,
-            title: title.into(),
+        cx.subscribe(&input, move |a, input, e: &InputEvent, cx| {
+            if !matches!(
+                e,
+                InputEvent::Change | InputEvent::PressEnter { .. } | InputEvent::Blur
+            ) {
+                return;
+            }
+            let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) else {
+                return;
+            };
+            if t.inspector.inputs.get(key) != Some(&input) || t.running() {
+                return;
+            }
+            let value = input.read(cx).value().to_string();
+            if key == "search" {
+                t.query = value;
+                t.highlight = 0;
+                cx.notify();
+                return;
+            }
+            if !matches!(e, InputEvent::Change) {
+                if t.inspector.pending.contains_key(key) {
+                    t.apply(key, &value)
+                }
+                cx.notify();
+                return;
+            }
+            t.inspector.revision += 1;
+            let version = t.inspector.revision;
+            t.inspector.pending.insert(key, version);
+            t.modified = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(260))
+                    .await;
+                let _ = this.update(cx, |a, cx| {
+                    if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id)
+                        && t.inspector.pending.get(key) == Some(&version)
+                    {
+                        t.apply(key, &value);
+                        cx.notify()
+                    }
+                });
+            })
+            .detach()
+        })
+        .detach();
+        self.active().inspector.inputs.insert(key, input.clone());
+        input
+    }
+    fn error(&self, k: &str, cx: &App) -> Option<Div> {
+        self.tab().inspector.errors.get(k).map(|e| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(if self.zh() {
+                    match k {
+                        "directory" => "请选择有效目录".into(),
+                        "suffix" => "请填写有效的文件名后缀".into(),
+                        "path" => "请检查路径与扩展名".into(),
+                        _ => e.clone(),
+                    }
+                } else {
+                    e.clone()
+                })
         })
     }
-    pub fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.editing.take() else {
-            return;
-        };
-        self.focus.focus(w, cx);
-        let text = edit.input.read(cx).value().to_string();
-        let t = self.active();
-        if t.busy() {
-            return;
+    fn select(
+        &mut self,
+        f: dropmill_tools::Parameter,
+        value: String,
+        mut choices: Vec<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = self.tab().id;
+        let k = f.key;
+        let zh = self.zh();
+        if !choices.contains(&value) {
+            choices.push(value.clone());
         }
-        let mut s = t.settings.clone().unwrap();
-        let result = (|| -> anyhow::Result<()> {
-            match edit.field {
-                Field::Name => {
-                    anyhow::ensure!(
-                        text.is_empty() || dropmill_core::valid_name(&text),
-                        "文件名无效"
-                    );
-                    s.output.name = (!text.is_empty()).then_some(text)
-                }
-                Field::Suffix => {
-                    anyhow::ensure!(
-                        dropmill_core::valid_name(&text)
-                            || (text.is_empty() && s.output.dir.is_some()),
-                        "请输入有效后缀"
-                    );
-                    if s.output.dir.is_some() {
-                        t.common = text.clone()
-                    } else {
-                        t.beside = text.clone()
-                    }
-                    s.output.suffix = Some(text)
-                }
-                Field::Size => s.size = Size::Pixels(text.parse()?),
-                Field::Fps => s.rate = Rate::Fps(text.parse()?),
-                Field::Quality => match &mut s.options {
-                    ToolOptions::Pdf { jpeg } | ToolOptions::Webp { quality: jpeg, .. } => {
-                        *jpeg = Some(text.parse()?)
-                    }
-                    _ => {}
-                },
-                Field::Loop => {
-                    if let ToolOptions::Webp { loops, .. } = &mut s.options {
-                        *loops = text.parse()?
-                    }
-                }
-                Field::Crf => {
-                    video(&mut s).crf = if text.is_empty() {
-                        None
-                    } else {
-                        Some(text.parse()?)
-                    }
-                }
-            }
-            s.validate()
-        })();
-        match result {
-            Ok(()) => {
-                t.settings = Some(s);
-                t.launch(Action::Update)
-            }
-            Err(e) => t.message = format!("输入无效 · {e}"),
-        }
-    }
-    pub fn panel(&self, cx: &Context<Self>) -> Div {
-        let t = self.tab();
-        let s = t.settings.as_ref().unwrap();
-        let tool = s.tool();
-        let first = t.plan.as_ref().and_then(|p| p.items.first());
-        let mut p = v_flex()
-            .id(("panel", t.id))
-            .overflow_y_scroll()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("输出设置"));
-        let dir = s.output.dir.as_ref();
-        if tool.map() {
-            let suffix = if dir.is_some() {
-                t.common.clone()
-            } else {
-                t.beside.clone()
-            };
-            p = p
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(button(
-                            "beside",
-                            "源文件旁",
-                            dir.is_none(),
-                            cx,
-                            |a, _, _| {
-                                let suffix = a.tab().beside.clone();
-                                change(a, |s| {
-                                    s.output.dir = None;
-                                    s.output.suffix = Some(suffix);
-                                    s.output.preserve = false
-                                })
-                            },
-                        ))
-                        .child(button(
-                            "common",
-                            "指定目录",
-                            dir.is_some(),
-                            cx,
-                            |a, w, cx| {
-                                let tab = a.tab();
-                                if tab.busy() {
-                                    return;
-                                }
-                                if let Some(last) = tab.directory.clone()
-                                    && tab.settings.as_ref().unwrap().output.dir.is_none()
-                                {
-                                    let suffix = tab.common.clone();
-                                    change(a, |s| {
-                                        s.output.dir = Some(last);
-                                        s.output.suffix = Some(suffix)
-                                    })
-                                } else {
-                                    a.pick(Picker::Output, w, cx)
-                                }
-                            },
-                        )),
-                )
-                .child(
-                    button(
-                        "suffix",
-                        format!("名称后缀   {suffix}"),
-                        false,
-                        cx,
-                        move |a, w, cx| a.edit(Field::Suffix, "名称后缀", suffix.clone(), w, cx),
-                    )
-                    .truncate(),
-                );
-            if dir.is_some() {
-                p = p.child(button(
-                    "preserve",
-                    if s.output.preserve {
-                        "✓ 保留目录结构"
-                    } else {
-                        "目录结构 · 平铺"
-                    },
-                    false,
-                    cx,
-                    |a, _, _| change(a, |s| s.output.preserve = !s.output.preserve),
-                ))
-            }
+        let index = choices.iter().position(|v| v == &value).map(IndexPath::new);
+        let labels = choices.iter().map(|s| option(s, zh)).collect::<Vec<_>>();
+        let state = if let Some((items, state)) = self.tab().inspector.selects.get(k)
+            && *items == choices
+            && state.read(cx).selected_value() == Some(&option(&value, zh))
+        {
+            state.clone()
         } else {
-            let name = s.output.name.clone().unwrap_or_default();
-            let name_label = if name.is_empty() {
-                t.inputs
-                    .origin
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or("自动".into(), |n| n.to_string_lossy().to_string())
-            } else {
-                name.clone()
-            };
-            p = p
-                .child(button(
-                    "dest",
-                    "选择输出目录",
-                    false,
-                    cx,
-                    |a, w, cx| {
-                        if !a.tab().busy() {
-                            a.pick(Picker::Output, w, cx)
-                        }
-                    },
-                ))
-                .child(
-                    button(
-                        "name",
-                        format!("文件名   {name_label}.{}", s.extension()),
-                        false,
-                        cx,
-                        move |a, w, cx| {
-                            a.edit(
-                                Field::Name,
-                                "文件名（不含扩展名，留空自动）",
-                                name.clone(),
-                                w,
-                                cx,
-                            )
-                        },
+            let search = labels.len() > 6;
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(labels.clone()), index, w, cx)
+                    .searchable(search)
+            });
+            let values = choices.clone();
+            cx.subscribe(
+                &state,
+                move |a, _, e: &SelectEvent<SearchableVec<String>>, cx| {
+                    if let SelectEvent::Confirm(Some(label)) = e
+                        && let Some(i) = labels.iter().position(|v| v == label)
+                        && let Some(t) = a.tabs.iter_mut().find(|t| t.id == id)
+                    {
+                        t.apply(k, &values[i]);
+                        cx.notify()
+                    }
+                },
+            )
+            .detach();
+            self.active()
+                .inspector
+                .selects
+                .insert(k, (choices, state.clone()));
+            state
+        };
+        Select::new(&state)
+            .small()
+            .accessibility_label(f.label.get(zh))
+            .disabled(self.tab().running())
+            .into_any_element()
+    }
+    fn field(
+        &mut self,
+        f: dropmill_tools::Parameter,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let k = f.key;
+        let zh = self.zh();
+        let label = f.label.get(zh);
+        let busy = self.tab().running();
+        let s = self.tab().settings.as_ref().unwrap();
+        let v = s.value(k).to_owned();
+        let choices = f.choices(s);
+        let mut row = h_flex()
+            .w_full()
+            .gap_1()
+            .child(div().w(px(105.)).flex_none().child(label));
+        let mut block = v_flex().w_full().gap_1();
+        match f.kind {
+            Kind::Quality => {
+                let mut segment = h_flex().w_full().gap_1();
+                for c in choices {
+                    segment = segment.child(
+                        Button::new(c)
+                            .small()
+                            .flex_1()
+                            .label(option(c, zh))
+                            .selected(c == v)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.active().apply(k, c);
+                                cx.notify()
+                            })),
                     )
-                    .truncate(),
+                }
+                block = block.child(label);
+                row = segment;
+            }
+            Kind::Size | Kind::Number(..) | Kind::Fps(_) => {
+                let placeholder = match v.as_str() {
+                    "original" => self.tr("原始", "Original"),
+                    _ => self.tr("自动", "Auto"),
+                };
+                let numeric = v.parse::<u32>().ok();
+                let input = self.text_input(
+                    k,
+                    if v == "auto" || v == "original" {
+                        String::new()
+                    } else {
+                        v.clone()
+                    },
+                    placeholder,
+                    w,
+                    cx,
+                );
+                row = row.child(
+                    div().min_w_0().flex_1().child(
+                        NumberInput::new(&input)
+                            .small()
+                            .accessibility_label(label)
+                            .placeholder(placeholder)
+                            .disabled(busy),
+                    ),
+                );
+                let original = matches!(f.kind, Kind::Size | Kind::Fps(true));
+                let auto = f.default == "auto" || original;
+                let id = gpui_kit::SharedString::from(format!("reset-{k}"));
+                let reset = if auto { "auto" } else { f.default };
+                let restore = Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(icon(if original {
+                        "chevron-down"
+                    } else {
+                        "rotate-ccw"
+                    }))
+                    .tooltip(self.tr("恢复默认值", "Restore default"))
+                    .disabled(busy);
+                if original {
+                    let weak = cx.weak_entity();
+                    row = row.child(restore.dropdown_menu(move |mut m, _, _| {
+                        for (v, title) in [
+                            ("auto", Label("自动", "Automatic")),
+                            ("original", Label("原始", "Original")),
+                        ] {
+                            let weak = weak.clone();
+                            m = m.item(PopupMenuItem::new(title.get(zh)).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |a, cx| {
+                                        let t = a.active();
+                                        t.inspector.reset(k);
+                                        t.apply(k, v);
+                                        cx.notify()
+                                    });
+                                },
+                            ))
+                        }
+                        m
+                    }))
+                } else {
+                    row = row.child(restore.on_click(cx.listener(move |a, _, _, cx| {
+                        let t = a.active();
+                        t.inspector.reset(k);
+                        t.apply(k, reset);
+                        cx.notify()
+                    })))
+                }
+                if let Kind::Number(min, max) = f.kind
+                    && max <= 100
+                {
+                    let n = numeric
+                        .or_else(|| {
+                            let item = self
+                                .tab()
+                                .plan
+                                .as_ref()?
+                                .items
+                                .iter()
+                                .find(|i| i.source.error.is_none())?;
+                            match k {
+                                "crf" => item.encoding.as_ref()?.crf,
+                                "qscale" => item.encoding.as_ref()?.qscale,
+                                _ => item.quality,
+                            }
+                            .map(u32::from)
+                        })
+                        .unwrap_or(max / 2)
+                        .clamp(min, max);
+                    let slider = if let Some(s) = self.tab().inspector.sliders.get(k)
+                        && s.read(cx).value().start() as u32 == n
+                    {
+                        s.clone()
+                    } else {
+                        let id = self.tab().id;
+                        let state = cx.new(|_| {
+                            SliderState::new()
+                                .min(min as f32)
+                                .max(max as f32)
+                                .step(1.)
+                                .default_value(n as f32)
+                        });
+                        cx.subscribe(&state, move |a, _, event: &SliderEvent, cx| {
+                            if let SliderEvent::Release(value) = event
+                                && let Some(t) = a.tabs.iter_mut().find(|t| t.id == id)
+                                && !t.running()
+                            {
+                                t.inspector.reset(k);
+                                t.apply(k, &(value.start() as u32).to_string());
+                                cx.notify()
+                            }
+                        })
+                        .detach();
+                        self.active().inspector.sliders.insert(k, state.clone());
+                        state
+                    };
+                    if !busy {
+                        block = block.child(row);
+                        row = h_flex().w_full().child(Slider::new(&slider));
+                    }
+                }
+            }
+            _ => {
+                let mut values: Vec<_> = choices.into_iter().map(str::to_owned).collect();
+                if matches!(f.kind, Kind::Encoder) {
+                    values.push("auto".into());
+                    if let Some(p) = &self.tab().plan {
+                        values.extend(p.available.clone())
+                    }
+                }
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.select(f, v, values, w, cx)),
                 )
+            }
         }
-        if !tool.map() && dir.is_some() {
-            p = p.child(button(
-                "auto-dir",
-                "恢复来源目录",
-                false,
-                cx,
-                |a, _, _| change(a, |s| s.output.dir = None),
-            ));
+        block.child(row).children(self.error(k, cx))
+    }
+    pub fn panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tool = self.tab().tool().unwrap();
+        let map = tool.map();
+        let busy = self.tab().running();
+        let ui = &self.tab().inspector;
+        let custom = ui.custom;
+        let mut body = v_flex().w_full().gap_3().p_4().child(
+            h_flex()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .child(self.tr("输出设置", "Output settings")),
+                )
+                .child(
+                    small_icon(
+                        "collapse",
+                        "panel-right-close",
+                        self.tr("收起设置", "Hide inspector"),
+                    )
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        let ui = &mut a.active().inspector;
+                        ui.collapsed = true;
+                        ui.drawer = false;
+                        cx.notify()
+                    })),
+                ),
+        );
+        if map {
+            let mut modes = h_flex().gap_1();
+            for (on, label) in [
+                (false, self.tr("源文件旁", "Beside source")),
+                (true, self.tr("指定目录", "Folder")),
+            ] {
+                modes = modes.child(
+                    Button::new(("mode", on as usize))
+                        .small()
+                        .flex_1()
+                        .label(label)
+                        .disabled(busy)
+                        .selected(custom == on)
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.active().mode(on);
+                            cx.notify()
+                        })),
+                )
+            }
+            body = body.child(modes)
         }
-        if let Some(path) = dir.or(t.inputs.origin.as_ref().filter(|_| !tool.map())) {
-            p = p.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(path.display().to_string()),
+        if !map || custom {
+            let (k, value) = if map {
+                (
+                    "directory",
+                    ui.directory
+                        .as_ref()
+                        .map_or(String::new(), |p| p.display().to_string()),
+                )
+            } else {
+                (
+                    "path",
+                    if self.tab().inputs.origin.is_none()
+                        && self.tab().settings.as_ref().unwrap().output.name.is_none()
+                    {
+                        String::new()
+                    } else {
+                        self.tab().target().display().to_string()
+                    },
+                )
+            };
+            let label = self.tr("保存到", "Save to");
+            let input = self.text_input(k, value, self.tr("自动", "Automatic"), w, cx);
+            let mut path = h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(Input::new(&input).small().aria_label(label).disabled(busy)),
+                )
+                .child(
+                    small_icon("browse", "folder-open", self.tr("浏览", "Browse"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|a, _, w, cx| a.pick(Picker::Output, w, cx))),
+                );
+            if !map {
+                path = path.child(
+                    small_icon(
+                        "restore",
+                        "rotate-ccw",
+                        self.tr("自动路径", "Automatic path"),
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        let t = a.active();
+                        t.inspector.reset("path");
+                        t.apply("path", "");
+                        cx.notify()
+                    })),
+                )
+            }
+            body = body.child(
+                v_flex()
+                    .gap_1()
+                    .child(label)
+                    .child(path)
+                    .children(self.error(k, cx)),
             )
         }
-        if let Some(item) = first {
-            let path = t
-                .rows
-                .first()
-                .and_then(|r| r.result.as_ref()?.output.as_ref())
-                .unwrap_or(&item.output);
-            let label = if tool.map() { "首项" } else { "输出" };
-            let preview = format!("{label} · {}", path.display());
-            p = p.child(div().text_xs().text_color(accent(cx)).child(preview));
-        }
-        if let Some(v) = s.video() {
-            let mut choices = h_flex().gap_1();
-            for (value, label) in [
-                ("mp4", "MP4"),
-                ("mkv", "MKV"),
-                ("h264", "H.264"),
-                ("h265", "H.265"),
-            ] {
-                choices = choices.child(button(
-                    value,
-                    label,
-                    v.format == value || v.codec == value,
-                    cx,
-                    move |a, _, _| {
-                        change(a, |s| {
-                            let v = video(s);
-                            if value.starts_with('h') {
-                                v.codec = value.into();
-                                v.encoder = "auto".into()
-                            } else {
-                                v.format = value.into()
-                            }
-                        })
-                    },
-                ))
-            }
-            p = p.child(section("容器与编码", cx)).child(choices)
-        }
-        if let ToolOptions::Merge { portrait, .. } = s.options {
-            let mut choices = h_flex().gap_1();
-            for (name, value) in [
-                ("自动方向", None),
-                ("横屏", Some(false)),
-                ("竖屏", Some(true)),
-            ] {
-                choices =
-                    choices.child(button(name, name, portrait == value, cx, move |a, _, _| {
-                        change(a, |s| {
-                            if let ToolOptions::Merge { portrait, .. } = &mut s.options {
-                                *portrait = value
-                            }
-                        })
-                    }))
-            }
-            p = p.child(choices)
-        }
-        let label = match tool {
-            Tool::Im2pdf => "页面宽度",
-            Tool::Vzip => "短边上限",
-            Tool::Vcat => "画布",
-            Tool::V2webp => "长边上限",
-        };
-        let actual = first.map_or(String::new(), |item| {
-            format!(" · {}×{}", item.width, item.height)
-        });
-        let mut sizes = h_flex().flex_wrap().gap_1();
-        for n in [0, 1, 480, 720, 1080, 1440, 2160] {
-            let (value, text) = match n {
-                0 => (Size::Auto, "自动".into()),
-                1 => (Size::Original, "原始".into()),
-                _ => (Size::Pixels(n), n.to_string()),
+        if map {
+            let label = self.tr("文件名后缀", "Suffix");
+            let ui = &self.tab().inspector;
+            let value = if custom {
+                ui.common.clone()
+            } else {
+                ui.beside.clone()
             };
-            sizes = sizes.child(button(
-                format!("size{n}"),
-                text,
-                value == s.size,
-                cx,
-                move |a, _, _| change(a, |s| s.size = value),
-            ))
-        }
-        p = p
-            .child(section(format!("{label}{actual}"), cx))
-            .child(
-                sizes.child(button("custom", "自定义", false, cx, |a, w, cx| {
-                    a.edit(Field::Size, "像素尺寸", String::new(), w, cx)
-                })),
-            );
-        let mut qualities = h_flex().gap_1();
-        for (name, value) in [
-            ("小体积", Quality::Small),
-            ("均衡", Quality::Balanced),
-            ("高清", Quality::High),
-        ] {
-            qualities = qualities.child(button(
-                name,
-                name,
-                s.quality == value,
-                cx,
-                move |a, _, _| {
-                    change(a, |s| {
-                        s.quality = value;
-                        match &mut s.options {
-                            ToolOptions::Pdf { jpeg } | ToolOptions::Webp { quality: jpeg, .. } => {
-                                *jpeg = None
+            let input = self.text_input("suffix", value, "", w, cx);
+            body = body
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().w(px(100.)).child(label))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&input).small().aria_label(label).disabled(busy)),
+                        ),
+                )
+                .children(self.error("suffix", cx));
+            if custom {
+                body = body.child(
+                    Checkbox::new("preserve")
+                        .label(self.tr("保留来源目录结构", "Preserve folders"))
+                        .checked(self.tab().inspector.preserve)
+                        .disabled(busy)
+                        .on_change(cx.listener(|a, on: &bool, _, cx| {
+                            a.active().inspector.preserve = *on;
+                            a.active().mode(true);
+                            cx.notify()
+                        })),
+                )
+            }
+            if let Some(p) = &self.tab().plan
+                && self.tab().inspector.valid()
+            {
+                let example = p.outputs[0]
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
+                body = body.child(
+                    h_flex()
+                        .id("outputs")
+                        .cursor_pointer()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(view::accent(cx))
+                        .child(icon("files"))
+                        .child(div().min_w_0().flex_1().truncate().child(example))
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            if let Some(p) = &a.tab().plan {
+                                a.details(
+                                    p.outputs
+                                        .iter()
+                                        .map(|p| p.display().to_string())
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                    w,
+                                    cx,
+                                )
                             }
-                            _ => video(s).crf = None,
-                        }
-                    })
-                },
-            ))
-        }
-        p = p.child(section("质量", cx)).child(qualities);
-        p = p.child(button(
-            "advanced",
-            if t.advanced {
-                "▾ 高级设置"
-            } else {
-                "▸ 高级设置"
-            },
-            false,
-            cx,
-            |a, _, _| a.active().advanced = !a.tab().advanced,
-        ));
-        if t.advanced {
-            if tool != Tool::Im2pdf {
-                let mut rates = h_flex().gap_1().child(button(
-                    "auto-fps",
-                    "自动",
-                    s.rate == Rate::Auto,
-                    cx,
-                    |a, _, _| change(a, |s| s.rate = Rate::Auto),
-                ));
-                if tool != Tool::Vcat {
-                    rates = rates.child(button(
-                        "original",
-                        "原始",
-                        s.rate == Rate::Original,
-                        cx,
-                        |a, _, _| change(a, |s| s.rate = Rate::Original),
-                    ))
-                }
-                p = p
-                    .child(section(
-                        format!(
-                            "帧率 · {:.2} fps",
-                            first.and_then(|x| x.fps).unwrap_or_default()
-                        ),
-                        cx,
-                    ))
-                    .child(rates.child(button(
-                        "fps",
-                        "自定义",
-                        matches!(s.rate, Rate::Fps(_)),
-                        cx,
-                        |a, w, cx| a.edit(Field::Fps, "指定帧率", String::new(), w, cx),
-                    )))
-            }
-            if let Some(v) = s.video() {
-                p = p.child(button(
-                    "audio",
-                    if v.audio {
-                        "音频 · AAC"
-                    } else {
-                        "音频 · 移除"
-                    },
-                    false,
-                    cx,
-                    |a, _, _| {
-                        change(a, |s| {
-                            let v = video(s);
-                            v.audio = !v.audio
-                        })
-                    },
-                ));
-                let mut enc = h_flex().gap_1().flex_wrap();
-                for name in std::iter::once("auto".to_owned())
-                    .chain(t.plan.iter().flat_map(|p| p.available.iter().cloned()))
-                {
-                    enc = enc.child(button(
-                        format!("enc{name}"),
-                        if name == "auto" {
-                            "自动".into()
-                        } else {
-                            name.clone()
-                        },
-                        v.encoder == name,
-                        cx,
-                        move |a, _, _| change(a, |s| video(s).encoder = name.clone()),
-                    ))
-                }
-                p = p
-                    .child(section(
-                        format!(
-                            "编码器 · {}",
-                            t.plan.as_ref().map_or("待检测", |p| p.encoder.as_str())
-                        ),
-                        cx,
-                    ))
-                    .child(enc)
-                    .child(button(
-                        "crf",
-                        format!(
-                            "CRF · {}",
-                            v.crf.map_or_else(
-                                || first
-                                    .and_then(|i| i.encoding.as_ref()?.crf)
-                                    .map_or("自动".into(), |n| format!("自动 · {n}")),
-                                |n| n.to_string()
-                            )
-                        ),
-                        false,
-                        cx,
-                        |a, w, cx| {
-                            a.edit(
-                                Field::Crf,
-                                "软件编码 CRF 0–51，留空自动",
-                                String::new(),
-                                w,
-                                cx,
-                            )
-                        },
-                    ));
-                let mut presets = h_flex().gap_1();
-                for preset in ["fast", "medium", "slow"] {
-                    presets = presets.child(button(
-                        preset,
-                        preset,
-                        v.preset == preset,
-                        cx,
-                        move |a, _, _| change(a, |s| video(s).preset = preset.into()),
-                    ))
-                }
-                p = p.child(presets);
-            } else {
-                p = p.child(button(
-                    "q",
-                    format!("自定义质量 · {}", s.image_quality().unwrap()),
-                    false,
-                    cx,
-                    |a, w, cx| a.edit(Field::Quality, "质量 1–100", String::new(), w, cx),
-                ));
-                if let ToolOptions::Webp {
-                    loops, ref preset, ..
-                } = s.options
-                {
-                    p = p.child(button(
-                        "loop",
-                        format!("循环次数 · {loops}"),
-                        false,
-                        cx,
-                        |a, w, cx| a.edit(Field::Loop, "循环次数（0 无限）", "0".into(), w, cx),
-                    ));
-                    let mut presets = h_flex().gap_1().flex_wrap();
-                    for value in ["default", "picture", "photo", "drawing", "icon", "text"] {
-                        presets = presets.child(button(
-                            value,
-                            value,
-                            preset == value,
-                            cx,
-                            move |a, _, _| {
-                                change(a, |s| {
-                                    if let ToolOptions::Webp { preset, .. } = &mut s.options {
-                                        *preset = value.into()
-                                    }
-                                })
-                            },
-                        ))
-                    }
-                    p = p.child(presets);
-                }
+                        })),
+                )
             }
         }
-        p = p.child(button(
-            "reset",
-            "↺ 恢复自动推荐",
-            false,
-            cx,
-            |a, _, _| {
-                change(a, |s| {
-                    let mut fresh = Settings::new(s.tool());
-                    fresh.media = s.media.clone();
-                    fresh.output = s.output.clone();
-                    *s = fresh;
-                })
-            },
-        ));
+        body = body.child(div().border_t_1().border_color(cx.theme().border));
+        for f in tool.0.parameter_spec.iter().filter(|f| !f.advanced) {
+            body = body.child(self.field(*f, w, cx))
+        }
+        if self.tab().inspector.adjusted {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .child(self.tr("已调整不兼容的编码设置", "Incompatible settings adjusted")),
+            )
+        }
+        if let Some(p) = &self.tab().plan {
+            let mut hints = v_flex()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().muted)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground);
+            for h in &p.hints {
+                hints = hints.child(
+                    h_flex()
+                        .justify_between()
+                        .child(h.0.get(self.zh()))
+                        .child(h.1.clone()),
+                )
+            }
+            if !p.hints.is_empty() {
+                body = body.child(hints)
+            }
+        }
+        let open = self.tab().inspector.advanced;
+        body = body.child(
+            Button::new("advanced")
+                .ghost()
+                .small()
+                .icon(icon(if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                }))
+                .label(self.tr("高级设置", "Advanced settings"))
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.active().inspector.advanced = !open;
+                    cx.notify()
+                })),
+        );
+        if open {
+            for f in tool.0.parameter_spec.iter().filter(|f| f.advanced) {
+                let s = self.tab().settings.as_ref().unwrap();
+                if !f.visible(s) {
+                    continue;
+                }
+                body = body.child(self.field(*f, w, cx))
+            }
+        }
         div()
-            .h_full()
-            .w(px(300.))
-            .flex_none()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(p)
+            .id(("inspector", self.tab().id))
+            .size_full()
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element()
     }
 }

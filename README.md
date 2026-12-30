@@ -2,7 +2,7 @@
 
 [![构建与测试](https://github.com/Mothanburg/dropmill/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Mothanburg/dropmill/actions/workflows/build.yml)
 
-跨平台批量文件处理工具，支持图片合成 PDF、视频压缩、视频合并和 WebP 动图转换。提供中文桌面界面与统一命令行，基于 Rust、GPUI 和 FFmpeg。
+跨平台批量文件处理工具，支持图片合成 PDF、视频压缩、视频合并和 WebP 动图转换。提供简体中文和英文桌面界面与统一命令行，基于 Rust、GPUI 和 FFmpeg。
 
 把一组扫描件拖进窗口，调整页序后生成 PDF。处理期间可以再开一个标签页压缩视频。每个任务有独立的文件列表、输出设置、进度和取消按钮。命令行与桌面端使用相同的默认值和处理逻辑。
 
@@ -22,19 +22,23 @@
 
 解压后双击桌面程序，或在解压目录打开终端执行命令。应用运行时无需 Python。
 
-图片合成 PDF 可以直接使用。视频工具需要本机的 FFmpeg 和 ffprobe。将两者放在 PATH 中，或点击右上角的 FFmpeg 按钮选择包含这两个程序的目录。首次导入视频时会试编码并列出可用编码器。WebP 转换需要 FFmpeg 支持 libwebp_anim 或 libwebp。
+图片合成 PDF 可以直接使用。视频工具需要本机的 FFmpeg 和 ffprobe。将两者放在 PATH 中，或在右上角「设置」中选择包含这两个程序的目录。首次导入视频时会试编码并列出可用编码器。WebP 转换需要 FFmpeg 支持 libwebp_anim 或 libwebp。
 
 1. 用鼠标选择工具，或用方向键选择并按 Enter。
-2. 拖入文件或目录。默认只读取第一层。要读取子目录，请在导入前启用「递归」。
-3. 检查列表和右侧参数。可以拖动行调整顺序，按 Ctrl 或 Shift 多选。鼠标悬停可查看完整路径、预计参数和错误。「全部」按钮依次切换状态筛选。
-4. 确认输出路径并运行。可随时新建其他任务。取消会清理未提交的文件，保留已经完成的独立结果。
+2. 拖入文件或目录。默认只读取第一层。要读取子目录，请在「添加文件」下拉菜单中启用「递归导入子目录」。
+3. 检查列表和右侧参数。可以拖动行调整顺序，按 Ctrl 或 Shift 多选。鼠标悬停可查看完整路径、预计参数和错误。在「筛选」中选择状态。筛选时不能调序，全选和删除只影响可见行。双击图片行可预览，右键菜单可查看详情或重试。
+4. 合成工具可直接输入完整目标路径或使用另存为。逐个处理可选择源文件旁或指定目录。在窄窗口中，点击工具栏最右侧的面板按钮更改设置。确认输出路径并运行。可随时新建其他任务。取消会清理未提交的文件，保留已经完成的独立结果。
 
 | 快捷键 | 操作 |
 |---|---|
 | Ctrl+T / Ctrl+W | 新建 / 关闭任务 |
 | Ctrl+Tab | 切换任务 |
 | Ctrl+A / Delete | 全选 / 移除选中项 |
+| ↑ / ↓、Shift+↑ / ↓ | 移动选择、扩展选择 |
+| Alt+↑ / ↓ | 移动当前文件 |
 | F5 | 执行当前任务 |
+
+全局设置可切换语言、外观及 FFmpeg 安装目录。设置文件位于系统配置目录下的 `DropMill/settings.json`，默认跟随系统语言和外观。工具参数、输入和处理记录仅保留在当前任务中。
 
 ## 工具与默认值
 
@@ -51,13 +55,25 @@
 
 ## 命令行
 
+0.2.0 采用新的工具 ID。升级时请同步更新脚本中的子命令，旧名称不再接受。
+
+| 输出格式 | 视频编码 | 音频 |
+|---|---|---|
+| `mp4`、`mkv`、`mov`、`ts` | `h264`、`h265` | `aac`、`none` |
+| `avi` | `mpeg4` | `mp3`、`none` |
+
+可用 `--audio none` 或 `--no-audio` 禁用音频。软件 H.264 / H.265 支持 `--crf 0..51` 和 `--preset`，AVI 支持 `--qscale 1..31`。指定 `--bitrate` 时单位为 kb/s，不能同时设置 CRF 或量化系数。合成文件缺少扩展名时自动补齐，指定扩展名和 `--format` 冲突时返回参数错误。
+
 ```sh
-dropmill im2pdf ./images -o book.pdf
-dropmill vcat a.mp4 b.mkv -o merged.mkv --codec h265
-dropmill vzip ./videos --size 720 --quality balanced
-dropmill vzip ./videos -o ./output --format mkv --codec h264
-dropmill v2webp a.mp4 b.mp4 --max-side 800 --fps 15
-dropmill im2pdf --files-from pages.txt --dry-run --json
+dropmill image-to-pdf ./images -o book.pdf
+dropmill video-concat a.mp4 b.mkv -o merged.mkv --codec h265
+dropmill video-compress ./videos --size 720 --quality balanced
+dropmill video-compress ./videos -o ./output --format mkv --codec h264
+dropmill video-compress ./videos --format mov --codec h264 --crf 22
+dropmill video-compress ./videos --format avi --codec mpeg4 --qscale 5
+dropmill video-concat a.mov b.ts -o merged.ts --audio none
+dropmill video-to-webp a.mp4 b.mp4 --max-side 800 --fps 15
+dropmill image-to-pdf --files-from pages.txt --dry-run --json
 ```
 
 | 通用参数 | 含义 |
@@ -74,7 +90,7 @@ dropmill im2pdf --files-from pages.txt --dry-run --json
 
 使用 `dropmill <命令> --help` 查看工具参数。尺寸支持 `auto`、`original` 和像素数。视频合并的原始尺寸档使用主要方向的短边中位数，不设 1080 上限。压缩和动图帧率支持 `original`。视频编码可用 `--encoder libx264 --codec h264` 等组合手动选择。指定不可用的编码器时预检失败。
 
-进度与诊断写入 stderr，结果写入 stdout。JSON 的 `plan.items` 按列表顺序排列，`results` 包含从零开始的索引、状态、实际路径、字节数和消息。退出码为 0 成功、1 执行或部分失败、2 参数错误、130 用户中断。
+进度与诊断写入 stderr，结果写入 stdout。JSON 的 `plan.tool` 为子命令 ID，`plan.options` 记录参数，`plan.items` 按列表顺序排列，`results` 包含从零开始的索引、状态、实际路径、字节数、错误代码及消息。脚本应读取 `status` 和 `error_code`。预览状态为 `ready` 或 `invalid_input`，处理结果为 `success`、`partial`、`failed` 或 `cancelled`。退出码为 0 成功、1 执行或部分失败、2 参数错误、130 用户中断。
 
 ## 本地构建
 

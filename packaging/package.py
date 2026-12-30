@@ -53,7 +53,7 @@ def verify(archive, name, release, version, gui_path, cli_path):
         actual = output(str(root / cli_path), "--version").strip()
         if actual != f"dropmill {version}":
             raise RuntimeError(f"Unexpected version: {actual}")
-        for tool in ("im2pdf", "vcat", "vzip", "v2webp"):
+        for tool in ("image-to-pdf", "video-concat", "video-compress", "video-to-webp"):
             output(str(root / cli_path), tool, "--help")
 
 

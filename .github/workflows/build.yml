@@ -45,7 +45,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libvulkan-dev mesa-vulkan-drivers libssl-dev libzstd-dev ffmpeg
+            libvulkan-dev mesa-vulkan-drivers libssl-dev libzstd-dev ffmpeg fonts-noto-cjk fonts-dejavu-core
+          echo "DROPMILL_SCREENSHOTS=$RUNNER_TEMP/screenshots" >> "$GITHUB_ENV"
           echo DROPMILL_MEDIA_TESTS=1 >> "$GITHUB_ENV"
       - name: Windows shader compiler
         if: runner.os == 'Windows'
@@ -63,6 +64,13 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --features test-support --locked -- -D warnings
       - run: cargo test --workspace --features test-support --locked
+      - name: Upload offscreen GUI states
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gui-screenshots
+          path: ${{ runner.temp }}/screenshots/*.png
+          if-no-files-found: error
       - run: cargo build --workspace --release --locked
       - uses: actions/setup-python@v6
         with:

@@ -8,22 +8,23 @@
 - `dropmill-gui` 按任务持有输入、设置、探测缓存、列表行及后台消息接收器。GPUI 主线程处理交互与渲染。探测、计划与运行在后台线程进行。Map 重试保留完整批次的来源目录映射。
 - `dropmill-cli` 将 clap 参数转换为相同的 Settings。命令行不初始化 GPUI。
 
-## 新增工具
+## 注册表与任务
 
-1. 在 tools 的 Tool、TOOLS 和 descriptor 中注册 ID、中文标题、图标、说明、输入扩展名、类别、执行模型及能力。选择 Map 时每个输入独立提交，选择 Reduce 时整个有序列表共用一个提交点。
-2. 在 ToolOptions 增加工具参数，补齐 Settings 的默认值、类型映射、扩展名和验证。保留自动值与手动值之间的区别。将统计和推荐写入共享的 recommend 与 plan，避免界面自行推算。
-3. 在执行层增加处理模块。将目标写入 Reservation 管理的临时文件。检查取消信号，使用 Task 发送阶段、进度、结果。新子进程由 media 的 run 管理，读取两个管道，取消后终止并回收。不在处理层打印信息。
-4. 在 CLI 添加子命令并转换参数，在 GUI 添加参数和行展示。补充用户文档、异常用例、顺序和冲突测试。文件列表筛选不应改变计划。
+参阅 [新增工具指南](tools.md)。生产工具和测试工具共用注册与执行流程。命令行的子命令和参数由定义生成，GUI 也从相同定义获取显示名、表格列和表单。
+
+应用状态分为全局设置与任务集合、任务文档、后台执行器、表格、属性栏和结果。文件 ID 只在进程内使用，保留原始导入顺序。每次重算检查文件大小和修改时间，按 ID 复用探测结果，变更文件和失败项重新探测。后台消息通过容量为一的唤醒通道按帧合并。执行时使用独立的计划快照。单项结果只属于 Map，Reduce 的提交结果存放于任务报告。
 
 ## 本地回归
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --features test-support --all-targets --locked -- -D warnings
-DROPMILL_MEDIA_TESTS=1 cargo test --workspace --features test-support --locked
+DROPMILL_MEDIA_TESTS=1 DROPMILL_SCREENSHOTS=target/screenshots cargo test --workspace --features test-support --locked
 ```
 
-媒体测试需要 PATH 下的 ffmpeg、ffprobe 以及 libx264、libx265、WebP、AAC、FLAC、lavfi。测试生成短视频和临时图片，不下载样本。未设置环境变量时跳过外部视频场景。GPUI 测试使用无桌面的测试窗口。CI 在 Linux 启用媒体测试，三个原生平台均运行工作区测试并打包。推送与工作区版本匹配的 v 标签并通过全部构建后将创建草稿，发布前核对二进制、源代码、许可及签名。
+媒体测试需要 PATH 下的 ffmpeg、ffprobe 以及 libx264、libx265、WebP、AAC、libmp3lame、MPEG-4、FLAC、lavfi。测试生成短视频和临时图片，不下载样本。未设置环境变量时跳过外部视频场景。GPUI 测试使用无桌面的测试窗口。CI 在 Linux 启用媒体测试，三个原生平台均运行工作区测试并打包。推送与工作区版本匹配的 v 标签并通过全部构建后将创建草稿，发布前核对二进制、源代码、许可及签名。
+
+Linux 离屏测试使用 GPUI HeadlessAppContext、WGPU、系统字体和真实组件根视图。需要可用的 Vulkan 驱动或 Mesa 软件渲染器。建议安装 DejaVu 和 Noto CJK。截图路径相对于测试进程所在 crate，CI 使用绝对路径并上传 `gui-screenshots`。自动断言覆盖窗口像素尺寸、固定表头和等宽行、底部操作可见性、异常阻断及结果状态。审阅截图时检查长路径、深浅色对比、中文、窄窗口和 2 倍缩放。原生选择器、拖入及硬件编码仍需真机测试。
 
 ## 真机验收记录方法
 

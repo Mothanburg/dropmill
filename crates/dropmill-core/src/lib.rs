@@ -11,20 +11,18 @@ use serde::Serialize;
 pub enum Category {
     Image,
     Video,
+    Text,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ExecutionModel {
     Map,
     Reduce,
 }
+/// Product copy is kept beside each definition and selected at presentation time.
 #[derive(Clone, Copy, Debug)]
-pub struct ToolDescriptor {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub icon: &'static str,
-    pub description: &'static str,
-    pub category: Category,
-    pub model: ExecutionModel,
-    pub extensions: &'static [&'static str],
-    pub capabilities: &'static [&'static str],
+pub struct Label(pub &'static str, pub &'static str);
+impl Label {
+    pub fn get(self, zh: bool) -> &'static str {
+        if zh { self.0 } else { self.1 }
+    }
 }

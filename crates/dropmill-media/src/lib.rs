@@ -1,3 +1,4 @@
+pub mod formats;
 mod process;
 use anyhow::{Context, Result, ensure};
 use dropmill_core::{PROBES, Task};
@@ -18,6 +19,7 @@ pub struct Info {
     pub fps: Option<f64>,
     pub seconds: Option<f64>,
     pub audio: bool,
+    pub audio_codec: Option<String>,
     pub hdr: bool,
 }
 impl Info {
@@ -108,6 +110,11 @@ pub fn parse_probe(data: &[u8]) -> Result<Info> {
         codec: v["codec_name"].as_str().unwrap_or("?").into(),
         fps: rate(&v["avg_frame_rate"]).or_else(|| rate(&v["r_frame_rate"])),
         seconds: number(&v["duration"]).or_else(|| number(&json["format"]["duration"])),
+        audio_codec: streams
+            .iter()
+            .find(|s| s["codec_type"] == "audio")
+            .and_then(|s| s["codec_name"].as_str())
+            .map(str::to_owned),
         audio: streams.iter().any(|s| s["codec_type"] == "audio"),
         hdr: matches!(
             v["color_transfer"].as_str(),
@@ -122,6 +129,11 @@ pub struct Media {
 impl Media {
     pub fn probe(&self, path: &Path, task: &Task, index: Option<usize>) -> Result<Info> {
         let _slot = PROBES.acquire(task, index)?;
+        self.probe_in_slot(path, task)
+    }
+    // Encoder trials already hold a probe permit. Reacquiring it here could
+    // deadlock when every slot is running a trial.
+    fn probe_in_slot(&self, path: &Path, task: &Task) -> Result<Info> {
         let mut cmd = self.command("ffprobe");
         cmd.args([
             "-v",

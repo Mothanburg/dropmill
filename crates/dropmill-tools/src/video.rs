@@ -1,9 +1,161 @@
 use super::*;
 use dropmill_media::run;
-use std::{fs, io::Read, path::Path, process::Command};
-
+use std::process::Command;
+pub const FORMAT: Parameter =
+    Parameter::new("format", "封装格式", "Container", Kind::Format, "mp4");
+pub const AUDIO: Parameter =
+    Parameter::new("audio", "音频", "Audio", Kind::Audio, "aac").advanced();
+pub const ENCODER: Parameter =
+    Parameter::new("encoder", "编码器", "Encoder", Kind::Encoder, "auto").advanced();
+pub const SPEED: Parameter = Parameter::new(
+    "preset",
+    "编码速度",
+    "Speed",
+    Kind::Choice(&[
+        "ultrafast",
+        "superfast",
+        "veryfast",
+        "faster",
+        "fast",
+        "medium",
+        "slow",
+        "slower",
+        "veryslow",
+    ]),
+    "medium",
+)
+.advanced();
+pub const CRF: Parameter =
+    Parameter::new("crf", "固定质量 CRF", "CRF", Kind::Number(0, 51), "auto").advanced();
+pub const QSCALE: Parameter = Parameter::new(
+    "qscale",
+    "量化系数",
+    "Quantizer",
+    Kind::Number(1, 31),
+    "auto",
+)
+.advanced();
+pub const BITRATE: Parameter = Parameter::new(
+    "bitrate",
+    "码率 kb/s",
+    "Bitrate kb/s",
+    Kind::Number(1, 1000000),
+    "auto",
+)
+.advanced();
+pub const fn codec(default: &'static str) -> Parameter {
+    Parameter::new("codec", "视频编码", "Video codec", Kind::Codec, default)
+}
+#[derive(Debug)]
+pub struct VideoOptions {
+    pub format: Container,
+    pub codec: Codec,
+    pub encoder: String,
+    pub audio: bool,
+    crf: Option<u8>,
+    qscale: Option<u8>,
+    bitrate: Option<u32>,
+    preset: String,
+    pub quality: Quality,
+    rate: Rate,
+}
+impl VideoOptions {
+    pub fn new(s: &Settings) -> Result<Self> {
+        let format = container(s.extension()).context("Invalid container")?;
+        let codec = *format
+            .codecs
+            .iter()
+            .find(|v| v.id == s.value("codec"))
+            .context("Incompatible codec")?;
+        let v = Self {
+            format,
+            codec,
+            encoder: s.value("encoder").into(),
+            audio: s.value("audio") != "none",
+            crf: s.number("crf"),
+            qscale: s.number("qscale"),
+            bitrate: s.number("bitrate"),
+            preset: s.value("preset").into(),
+            quality: s.quality(),
+            rate: s.rate(),
+        };
+        ensure!(
+            [v.crf.is_some(), v.bitrate.is_some(), v.qscale.is_some()]
+                .into_iter()
+                .filter(|v| *v)
+                .count()
+                <= 1,
+            "Choose one of --crf, --bitrate, --qscale"
+        );
+        let mpeg = codec.id == "mpeg4";
+        ensure!(mpeg || v.qscale.is_none(), "--qscale requires MPEG-4");
+        ensure!(
+            (!mpeg && backend(&v.encoder) == Backend::Software)
+                || (v.crf.is_none() && !s.values.contains_key("preset")),
+            "CRF and speed require a software H.26x encoder"
+        );
+        Ok(v)
+    }
+    pub fn prepare(&self, p: &mut ExecutionPlan, t: &Task) -> Result<()> {
+        t.phase(None, Phase::Checking);
+        p.available = p.media.encoders(self.format, self.codec, self.audio, t)?;
+        p.encoder = p
+            .available
+            .iter()
+            .find(|n| {
+                if self.encoder == "auto" {
+                    (self.crf.is_none() && self.preset == "medium")
+                        || backend(n) == Backend::Software
+                } else {
+                    **n == self.encoder
+                }
+            })
+            .with_context(|| format!("Encoder unavailable: {}", self.encoder))?
+            .clone();
+        p.hints
+            .push(Hint(Label("实际编码器", "Encoder"), p.encoder.clone()));
+        Ok(())
+    }
+    // An advertised hardware encoder may reject a real source's dimensions or
+    // lose its device after preflight. Keep retries inside the same reservation.
+    pub fn with_fallback(
+        &self,
+        p: &ExecutionPlan,
+        t: &Task,
+        run: impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
+        match run(&p.encoder) {
+            Err(err)
+                if self.encoder == "auto"
+                    && backend(&p.encoder) != Backend::Software
+                    && !t.cancel.stopped() =>
+            {
+                let Some(software) = p.available.iter().find(|e| backend(e) == Backend::Software)
+                else {
+                    return Err(err);
+                };
+                tracing::warn!(task=t.id,encoder=%p.encoder,"{err:#}; retrying with {software}");
+                run(software)
+            }
+            result => result,
+        }
+    }
+    pub fn configure(&self, item: &mut Item, encoder: &str) {
+        item.encoding = Some(Encoding::recommend(
+            self,
+            encoder,
+            item.width.min(item.height),
+            item.fps,
+            self.quality,
+        ));
+        if item.source.info.as_ref().is_some_and(|m| m.hdr) {
+            item.warning = Some("hdr".into())
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Encoding {
+    pub qscale: Option<u8>,
     pub gop: u32,
     pub crf: Option<u8>,
     pub bitrate_kbps: Option<u32>,
@@ -26,18 +178,25 @@ impl Encoding {
             _ => (6000, 9000, 20),
         };
         let gop = (fps.unwrap_or(30.) * 8.).round().max(48.) as u32;
-        let h264 = v.codec == "h264";
+        let h264 = v.codec.id == "h264";
         let factor = quality.select([0.7, 1., 1.5]) * if h264 { 1.5 } else { 1. };
-        let hardware = !encoder.starts_with("lib");
+        let rate = backend(encoder) != Backend::Software || v.bitrate.is_some();
+        let mpeg = v.codec.id == "mpeg4";
         let balanced = if h264 { crf - 4 } else { crf };
         let q = v
             .crf
             .unwrap_or(quality.select([balanced + 4, balanced, balanced - 4]));
         Self {
             gop,
-            crf: (!hardware).then_some(q),
-            bitrate_kbps: hardware.then_some((bitrate as f64 * factor) as u32),
-            maxrate_kbps: hardware.then_some((maxrate as f64 * factor) as u32),
+            crf: (!rate && !mpeg).then_some(q),
+            qscale: (mpeg && !rate).then_some(v.qscale.unwrap_or(quality.select([9, 5, 2]))),
+            bitrate_kbps: v
+                .bitrate
+                .or_else(|| rate.then_some((bitrate as f64 * factor) as u32)),
+            maxrate_kbps: v
+                .bitrate
+                .map(|b| b * 2)
+                .or_else(|| rate.then_some((maxrate as f64 * factor) as u32)),
         }
     }
 }
@@ -52,19 +211,24 @@ fn encode(cmd: &mut Command, v: &VideoOptions, encoder: &str, params: &Encoding)
         "-threads",
         &threads().to_string(),
     ]);
-    if let Some(q) = params.crf {
-        cmd.args(["-preset", &v.preset, "-crf", &q.to_string()]);
-        if v.codec == "h265" {
+    if backend(encoder) == Backend::Software && v.codec.id != "mpeg4" {
+        cmd.args(["-preset", &v.preset]);
+        if v.codec.id == "h265" {
             cmd.args([
                 "-x265-params",
                 &format!("pools={}:log-level=error", threads()),
             ]);
         }
+    }
+    if let Some(q) = params.qscale {
+        cmd.args(["-q:v", &q.to_string()]);
+    } else if let Some(q) = params.crf {
+        cmd.args(["-crf", &q.to_string()]);
     } else {
         let bitrate = params.bitrate_kbps.unwrap();
         let maxrate = params.maxrate_kbps.unwrap();
         let kb = |n: u32| format!("{n}k");
-        if encoder.ends_with("amf") {
+        if backend(encoder) == Backend::Amf {
             cmd.args([
                 "-usage",
                 "transcoding",
@@ -74,7 +238,7 @@ fn encode(cmd: &mut Command, v: &VideoOptions, encoder: &str, params: &Encoding)
                 "vbr_peak",
             ]);
         }
-        if encoder.ends_with("nvenc") {
+        if backend(encoder) == Backend::Nvenc {
             cmd.args(["-preset", "p4", "-tune", "hq", "-rc", "vbr"]);
         }
         cmd.args([
@@ -87,196 +251,145 @@ fn encode(cmd: &mut Command, v: &VideoOptions, encoder: &str, params: &Encoding)
         ]);
     }
 }
-fn mux(cmd: &mut Command, v: &VideoOptions) {
-    if v.format == "mp4" {
-        cmd.args(["-movflags", "+faststart"]);
-        if v.codec == "h265" {
-            cmd.args(["-tag:v", "hvc1"]);
-        }
-    }
-}
 impl ExecutionPlan {
-    fn transcode(&self, i: usize, task: &Task, path: &Path) -> Result<()> {
+    pub(super) fn transcode(
+        &self,
+        v: &VideoOptions,
+        encoder: &str,
+        merge: bool,
+        i: usize,
+        task: &Task,
+        path: &Path,
+    ) -> Result<()> {
         let item = &self.items[i];
         let info = item.source.info.as_ref().unwrap();
-        let _gpu = if !self.encoder.starts_with("lib") {
+        let _gpu = if backend(encoder) != Backend::Software {
             Some(HARDWARE.acquire(task, Some(i))?)
         } else {
             None
         };
-        let _slot = VIDEO.acquire(task, Some(i))?;
-        let merge = self.tool == Tool::Vcat;
+        let _slot = dropmill_core::VIDEO.acquire(task, Some(i))?;
+
         task.phase(
             Some(i),
             if merge {
-                "规范化片段"
+                Phase::Normalizing
             } else {
-                "转换中"
+                Phase::Converting
             },
         );
         let mut cmd = self.media.ffmpeg();
         cmd.arg("-i").arg(&item.source.input.path);
         let (w, h) = (item.width, item.height);
         let mut filter = format!("scale={w}:{h}:flags=lanczos,setsar=1");
-        match &self.options {
-            ToolOptions::Webp { loops, preset, .. } => {
-                if self.rate != Rate::Original
-                    && let Some(fps) = item.fps
-                {
-                    filter.push_str(&format!(",fps={fps}"))
-                }
-                cmd.args([
-                    "-map",
-                    "0:V:0",
-                    "-an",
-                    "-c:v",
-                    &self.encoder,
-                    "-preset",
-                    preset,
-                    "-lossless",
-                    "0",
-                    "-quality",
-                    &item.quality.unwrap().to_string(),
-                    "-compression_level",
-                    "6",
-                    "-loop",
-                    &loops.to_string(),
-                    "-threads",
-                    &threads().to_string(),
-                ]);
+        if merge {
+            // The probe already accounts for rotation and non-square source pixels.
+            let scale = (w as f64 / info.width as f64).min(h as f64 / info.height as f64);
+            let fit = |n: u32| even((n as f64 * scale).round() as u32);
+            filter = format!(
+                "scale={}:{},setsar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p,fps={}",
+                fit(info.width),
+                fit(info.height),
+                item.fps.unwrap()
+            );
+            if v.audio && !info.audio {
+                cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
             }
-            ToolOptions::Compress(v) | ToolOptions::Merge { video: v, .. } => {
-                if merge {
-                    // The probe already accounts for rotation and non-square source pixels.
-                    let scale = (w as f64 / info.width as f64).min(h as f64 / info.height as f64);
-                    let fit = |n: u32| even((n as f64 * scale).round() as u32);
-                    filter = format!(
-                        "scale={}:{},setsar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p,fps={}",
-                        fit(info.width),
-                        fit(info.height),
-                        item.fps.unwrap()
-                    );
-                    if v.audio && !info.audio {
-                        cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
-                    }
-                } else if let Rate::Fps(f) = self.rate {
-                    filter.push_str(&format!(",fps={f}"))
-                }
-                cmd.args(["-map", "0:V:0"]);
-                if !v.audio {
-                    cmd.arg("-an");
-                } else if merge {
-                    cmd.args([
-                        "-map",
-                        if info.audio { "0:a:0" } else { "1:a:0" },
-                        "-af",
-                        "aresample=48000:async=1:first_pts=0,apad",
-                        "-ar",
-                        "48000",
-                        "-ac",
-                        "2",
-                        "-c:a",
-                        "flac",
-                        "-sample_fmt",
-                        "s16",
-                        "-shortest",
-                    ]);
-                } else {
-                    cmd.args(["-map", "0:a:0?", "-c:a", "aac", "-b:a", "160k"]);
-                }
-                encode(&mut cmd, v, &self.encoder, item.encoding.as_ref().unwrap());
-                if !merge {
-                    mux(&mut cmd, v)
-                }
-            }
-            _ => unreachable!(),
+        } else if let Rate::Fps(f) = v.rate {
+            filter.push_str(&format!(",fps={f}"))
+        }
+        cmd.args(["-map", "0:V:0"]);
+        if !v.audio {
+            cmd.arg("-an");
+        } else if merge {
+            cmd.args([
+                "-map",
+                if info.audio { "0:a:0" } else { "1:a:0" },
+                "-af",
+                "aresample=48000:async=1:first_pts=0,apad",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                "-shortest",
+            ]);
+        } else {
+            cmd.args([
+                "-map",
+                "0:a:0?",
+                "-c:a",
+                v.format.audio_encoder(),
+                "-b:a",
+                "160k",
+            ]);
+        }
+        let params = Encoding::recommend(v, encoder, w.min(h), item.fps, v.quality);
+        encode(&mut cmd, v, encoder, &params);
+        if !merge {
+            v.format.mux(&mut cmd, v.codec)
         }
         cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-vf", &filter])
             .arg(path);
         run(cmd, task, info.seconds.map(|s| (i, s)), None)?;
         Ok(())
     }
-    pub(super) fn convert(&self, i: usize, task: &Task, path: &Path) -> Result<()> {
-        self.transcode(i, task, path)?;
-        task.phase(Some(i), "校验");
-        match &self.options {
-            ToolOptions::Webp { .. } => {
-                let mut f = fs::File::open(path)?;
-                let mut h = [0; 12];
-                f.read_exact(&mut h)?;
-                ensure!(
-                    &h[..4] == b"RIFF"
-                        && &h[8..] == b"WEBP"
-                        && u32::from_le_bytes(h[4..8].try_into()?) as u64 + 8
-                            == f.metadata()?.len(),
-                    "WebP 校验失败"
-                )
-            }
-            ToolOptions::Compress(v) => {
-                let m = self.media.probe(path, task, Some(i))?;
-                let item = &self.items[i];
-                ensure!(
-                    (m.width, m.height) == (item.width, item.height)
-                        && m.audio == (v.audio && item.source.info.as_ref().unwrap().audio),
-                    "输出尺寸或音轨不符"
-                );
-            }
-            _ => unreachable!(),
-        }
-        Ok(())
-    }
-    pub(super) fn merge(&self, task: &Task, work: &Path, path: &Path) -> Result<()> {
-        let ToolOptions::Merge { video: v, .. } = &self.options else {
-            unreachable!()
-        };
-        let mut manifest = String::new();
-        for (i, item) in self.items.iter().enumerate() {
-            let name = format!("part{i:08}.mkv");
-            self.transcode(i, task, &work.join(&name))
-                .inspect_err(|_| task.phase(Some(i), "失败"))
-                .with_context(|| item.source.input.path.display().to_string())?;
-            manifest.push_str(&format!("file {name}\n"));
-            task.emit(Event::Progress(i, 1.));
-        }
-        let list = work.join("list.txt");
-        fs::write(&list, manifest)?;
-        {
-            let _permit = VIDEO.acquire(task, None)?;
-            task.phase(None, "拼接");
-            let mut cmd = self.media.ffmpeg();
-            cmd.args(["-f", "concat", "-safe", "1", "-i"])
-                .arg(list)
-                .args(["-c:v", "copy"]);
-            if v.audio {
-                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+}
+pub fn dimensions(p: &mut ExecutionPlan) {
+    let dims = p
+        .items
+        .iter()
+        .filter(|i| i.width > 0)
+        .map(|i| (i.width, i.height));
+    if let (Some((w, h)), Some((x, y))) = (dims.clone().min(), dims.max()) {
+        p.hints.push(Hint(
+            Label("输出尺寸", "Output sizes"),
+            if (w, h) == (x, y) {
+                format!("{w}×{h}")
             } else {
-                cmd.arg("-an");
-            }
-            mux(&mut cmd, v);
-            cmd.arg(path);
-            run(cmd, task, None, None).context("合并失败")?;
-        }
-        task.phase(None, "校验合并结果");
-        let m = self.media.probe(path, task, None)?;
-        let first = &self.items[0];
-        ensure!(
-            (m.width, m.height) == (first.width, first.height)
-                && m.audio == v.audio
-                && m.codec == if v.codec == "h265" { "hevc" } else { "h264" },
-            "合并视频流、画布或音轨不符"
+                format!("{w}×{h} – {x}×{y}")
+            },
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn software_fallback_is_automatic_only() {
+        let mut s = Settings::new(VIDEO_CONCAT);
+        let p = ExecutionPlan {
+            tool: VIDEO_CONCAT,
+            options: Default::default(),
+            recipe: s.validate().unwrap(),
+            hints: vec![],
+            jobs: 1,
+            media: Media::default(),
+            available: vec!["h264_nvenc".into(), "libx264".into()],
+            encoder: "h264_nvenc".into(),
+            items: vec![],
+            outputs: vec![],
+            bases: vec![],
+        };
+        let run = |name: &str| {
+            ensure!(name == "libx264", "device lost");
+            Ok(())
+        };
+        let task = Task::new(|_| {});
+        let auto = VideoOptions::new(&s).unwrap();
+        auto.with_fallback(&p, &task, run).unwrap();
+        s.change("encoder", "h264_nvenc").unwrap();
+        assert!(
+            VideoOptions::new(&s)
+                .unwrap()
+                .with_fallback(&p, &task, run)
+                .is_err()
         );
-        let expected: Option<f64> = self
-            .items
-            .iter()
-            .map(|i| i.source.info.as_ref()?.seconds)
-            .sum();
-        if let (Some(a), Some(b)) = (expected, m.seconds) {
-            let tolerance = (self.items.len() as f64 * (0.12 + 1. / first.fps.unwrap())).max(0.5);
-            ensure!(
-                (a - b).abs() <= tolerance,
-                "时长异常，预期 {a:.2}s 实际 {b:.2}s"
-            )
-        }
-        Ok(())
+        task.cancel.stop();
+        assert!(auto.with_fallback(&p, &task, run).is_err());
     }
 }

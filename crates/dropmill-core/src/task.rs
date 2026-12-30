@@ -31,6 +31,26 @@ pub enum Status {
     Failed,
     Cancelled,
 }
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    ProbeFailed,
+    Cancelled,
+    ProcessingFailed,
+    OutputFailed,
+}
+impl ErrorCode {
+    pub fn label(self, zh: bool) -> &'static str {
+        use crate::Label;
+        match self {
+            Self::ProbeFailed => Label("无法读取输入文件", "Cannot read input"),
+            Self::Cancelled => Label("已取消", "Cancelled"),
+            Self::ProcessingFailed => Label("处理失败", "Processing failed"),
+            Self::OutputFailed => Label("无法写入输出文件", "Cannot save output"),
+        }
+        .get(zh)
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Outcome {
     pub index: usize,
@@ -38,10 +58,11 @@ pub struct Outcome {
     pub output: Option<PathBuf>,
     pub bytes: u64,
     pub message: String,
+    pub error_code: Option<ErrorCode>,
 }
 #[derive(Debug, Clone)]
 pub enum Event {
-    Phase(Option<usize>, String),
+    Phase(Option<usize>, Phase),
     Progress(usize, f64),
     Finished(Outcome),
 }
@@ -63,8 +84,8 @@ impl Task {
     pub fn emit(&self, e: Event) {
         (self.sink)(e)
     }
-    pub fn phase(&self, index: Option<usize>, name: impl Into<String>) {
-        self.emit(Event::Phase(index, name.into()))
+    pub fn phase(&self, index: Option<usize>, name: Phase) {
+        self.emit(Event::Phase(index, name))
     }
 }
 pub fn cores() -> usize {
@@ -134,7 +155,7 @@ impl Gate {
                 return Ok(Permit(self, task.id));
             }
             if !announced {
-                task.phase(index, "等待资源");
+                task.phase(index, Phase::Waiting);
                 announced = true
             }
             q = self
@@ -154,5 +175,45 @@ impl Drop for Permit<'_> {
             q.running.remove(&self.1);
         }
         self.0.changed.notify_all()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Scanning,
+    Probing,
+    Checking,
+    Waiting,
+    Rendering,
+    Converting,
+    Normalizing,
+    Joining,
+    Writing,
+    Verifying,
+    Committing,
+    Failed,
+}
+impl Phase {
+    pub fn label(self, zh: bool) -> &'static str {
+        use Phase::*;
+        let pair = match self {
+            Idle => ("就绪", "Ready"),
+            Scanning => ("扫描文件", "Scanning"),
+            Probing => ("读取文件", "Reading"),
+            Checking => ("检测编码器", "Checking encoders"),
+            Waiting => ("等待资源", "Waiting"),
+            Rendering => ("渲染页面", "Rendering pages"),
+            Converting => ("转换中", "Converting"),
+            Normalizing => ("规范化片段", "Normalizing"),
+            Joining => ("拼接", "Joining"),
+            Writing => ("写入", "Writing"),
+            Verifying => ("校验", "Verifying"),
+            Committing => ("提交文件", "Saving"),
+            Failed => ("失败", "Failed"),
+        };
+        if zh { pair.0 } else { pair.1 }
     }
 }

@@ -1,25 +1,37 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+use gpui_kit::TestSupportExt as _;
+mod dialogs;
 mod panel;
+mod settings;
 mod state;
+mod table;
+#[cfg(all(test, feature = "test-support"))]
+mod tests;
 mod view;
-use dropmill_core::{Inputs, Sort, Status};
-use dropmill_tools::{ExecutionPlan, Quality, Rate, Settings, Size, TOOLS, Tool, ToolOptions};
+use dropmill_core::{ExecutionModel, Inputs, Label, Phase, Sort, Status};
+use dropmill_tools::{Column, ExecutionPlan, Kind, Settings, TOOLS, Tool};
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
-    input::{Input, InputState},
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState, NumberInput},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathPromptOptions, PromptLevel, Render, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, px, size,
-    uniform_list,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths,
+    FocusHandle, Focusable as _, FontWeight, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, PathPromptOptions, Render,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, prelude::FluentBuilder as _, px, size, uniform_list,
 };
+use panel::InspectorState;
+use settings::Preferences;
 use state::*;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
+    ops::{Deref, DerefMut},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -32,120 +44,78 @@ enum Picker {
     Output,
     Ffmpeg,
 }
-#[derive(Clone, Copy)]
-enum Field {
-    Name,
-    Suffix,
-    Size,
-    Fps,
-    Quality,
-    Loop,
-    Crf,
-}
-struct Edit {
-    field: Field,
-    input: Entity<InputState>,
-    title: String,
-}
-struct Mill {
+struct ApplicationState {
     tabs: Vec<Tab>,
     current: usize,
     next: usize,
+    preferences: Preferences,
+    tools: &'static [Tool],
+}
+struct Mill {
+    app: ApplicationState,
     focus: FocusHandle,
-    editing: Option<Edit>,
     quitting: bool,
-    ffmpeg: Option<PathBuf>,
+    wake: async_channel::Sender<()>,
     preview: Option<Arc<Image>>,
-    cache: VecDeque<(PathBuf, Arc<Image>)>,
+    cache: VecDeque<(PathBuf, Option<std::time::SystemTime>, Arc<Image>)>,
+    settings_open: bool,
+    diagnostic: Option<Result<String, String>>,
+    checking: bool,
+    config_error: String,
+    width: f32,
+    resizing: bool,
+}
+impl Deref for Mill {
+    type Target = ApplicationState;
+    fn deref(&self) -> &ApplicationState {
+        &self.app
+    }
+}
+impl DerefMut for Mill {
+    fn deref_mut(&mut self) -> &mut ApplicationState {
+        &mut self.app
+    }
 }
 impl Mill {
+    fn zh(&self) -> bool {
+        self.preferences.zh()
+    }
+    fn tr(&self, zh: &'static str, en: &'static str) -> &'static str {
+        Label(zh, en).get(self.zh())
+    }
     fn tab(&self) -> &Tab {
         &self.tabs[self.current]
     }
     fn active(&mut self) -> &mut Tab {
-        &mut self.tabs[self.current]
+        &mut self.app.tabs[self.app.current]
     }
     fn add(&mut self) {
-        self.tabs.push(Tab::new(self.next));
+        let mut tab = Tab::new(self.next);
+        tab.runner.wake = Some(self.wake.clone());
+        self.tabs.push(tab);
         self.next += 1;
         self.current = self.tabs.len() - 1;
+        self.settings_open = false;
     }
-    fn choose(&mut self, tool: Tool) {
+    fn choose(&mut self, tool: Tool, cx: &mut Context<Self>) {
         let mut s = Settings::new(tool);
-        s.media.directory = self.ffmpeg.clone();
-        self.active().settings = Some(s)
-    }
-    fn confirm(
-        &mut self,
-        msg: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-        yes: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-    ) {
-        let rx = w.prompt(PromptLevel::Warning, msg, None, &["确认", "返回"], cx);
-        cx.spawn(async move |this, cx| {
-            if let Ok(0) = rx.await {
-                let _ = this.update(cx, |a, cx| {
-                    yes(a, cx);
-                    cx.notify()
-                });
-            }
-        })
-        .detach()
-    }
-    fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.quitting {
-            return false;
+        s.media.directory = self.preferences.directory.clone();
+        self.active().settings = Some(s);
+        if tool.0.input_spec.ffmpeg && self.diagnostic.is_none() {
+            self.check_media(cx)
         }
-        let n = self.tabs.iter().filter(|t| t.running()).count();
-        if n > 0 {
-            self.confirm(
-                &format!("取消 {n} 个运行中的任务并退出？"),
-                w,
-                cx,
-                |a, _| a.exit(),
-            );
-        } else if self.tabs.iter().any(Tab::busy) {
-            self.exit()
-        } else {
-            cx.quit();
-            return true;
-        }
-        false
     }
-    fn exit(&mut self) {
+    fn exit(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
         for t in &self.tabs {
             t.cancel()
         }
-    }
-    fn close(&mut self, id: usize, home: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
-            return;
-        };
-        let drop = move |a: &mut Self, _: &mut Context<Self>| {
-            if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == id) {
-                tab.cancel();
-                tab.closing = true;
-                tab.home = home;
-            }
-            a.cleanup()
-        };
-        if tab.running() {
-            self.confirm("取消任务并关闭？", w, cx, drop)
-        } else if !tab.inputs.files.is_empty() && (home || tab.status.is_none()) {
-            self.confirm("清空列表并放弃当前任务？", w, cx, drop)
-        } else {
-            drop(self, cx)
+        if !self.tabs.iter().any(Tab::busy) {
+            cx.quit()
         }
     }
     fn cleanup(&mut self) {
-        let current = self.tab().id;
-        for t in &mut self.tabs {
-            if t.closing && t.home && !t.busy() {
-                *t = Tab::new(t.id)
-            }
-        }
+        let id = self.tab().id;
         self.tabs.retain(|t| !t.closing || t.busy());
         if self.tabs.is_empty() {
             self.add()
@@ -153,60 +123,58 @@ impl Mill {
         self.current = self
             .tabs
             .iter()
-            .position(|t| t.id == current)
+            .position(|t| t.id == id)
             .unwrap_or(self.current.min(self.tabs.len() - 1));
     }
     fn pick(&mut self, what: Picker, w: &mut Window, cx: &mut Context<Self>) {
         let id = self.tab().id;
+        if matches!(what, Picker::Output) && self.tab().tool().is_some_and(|t| !t.map()) {
+            let path = self.tab().target();
+            let rx = cx.prompt_for_new_path(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(std::path::Path::new(".")),
+                path.file_name().and_then(|p| p.to_str()),
+            );
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(p))) = rx.await {
+                    let _ = this.update(cx, |a, cx| {
+                        if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) {
+                            t.apply("path", &p.to_string_lossy());
+                            t.inspector.inputs.remove("path");
+                        }
+                        cx.notify()
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: matches!(what, Picker::Files),
             directories: !matches!(what, Picker::Files),
             multiple: matches!(what, Picker::Files | Picker::Folders),
-            prompt: Some(
-                if matches!(what, Picker::Ffmpeg) {
-                    "选择 FFmpeg 安装目录"
-                } else {
-                    "选择"
-                }
-                .into(),
-            ),
+            prompt: Some(self.tr("选择", "Choose").into()),
         });
         cx.spawn_in(w, async move |this, cx| {
             let response = rx.await;
-            let _ = this.update_in(cx, |a, _, cx| {
-                let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) else {
-                    return;
-                };
+            let _ = this.update_in(cx, |a, w, cx| {
                 let paths = match response {
                     Ok(Ok(Some(p))) if !p.is_empty() => p,
                     Ok(Ok(_)) => return,
                     _ => {
-                        t.message = "无法打开选择器，可直接拖入文件".into();
-                        cx.notify();
+                        a.details(a.tr("选择器不可用", "Picker unavailable").into(), w, cx);
                         return;
                     }
                 };
                 if matches!(what, Picker::Ffmpeg) {
-                    a.ffmpeg = Some(paths[0].clone());
-                    for tab in &mut a.tabs {
-                        if !tab.busy()
-                            && let Some(s) = tab.settings.as_mut()
-                        {
-                            s.media.directory = a.ffmpeg.clone();
-                            tab.sources.clear();
-                            tab.launch(Action::Update)
-                        }
-                    }
-                } else if !t.busy()
-                    && let Some(s) = &mut t.settings
+                    a.media_dir(Some(paths[0].clone()), cx)
+                } else if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id)
+                    && !t.running()
                 {
                     if matches!(what, Picker::Output) {
-                        t.directory = Some(paths[0].clone());
-                        s.output.dir = t.directory.clone();
-                        if s.tool().map() {
-                            s.output.suffix = Some(t.common.clone())
-                        }
-                        t.launch(Action::Update)
+                        t.apply("directory", &paths[0].to_string_lossy());
+                        t.inspector.inputs.remove("directory");
                     } else {
                         t.launch(Action::Import(paths))
                     }
@@ -217,7 +185,12 @@ impl Mill {
         .detach()
     }
     fn show(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if let Some((_, image)) = self.cache.iter().find(|(p, _)| *p == path) {
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
+        if let Some((_, _, image)) = self
+            .cache
+            .iter()
+            .find(|(p, stamp, _)| *p == path && *stamp == modified)
+        {
             self.preview = Some(image.clone());
             return;
         }
@@ -238,53 +211,115 @@ impl Mill {
                     Ok((bytes, _, _)) => {
                         let image = Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes));
                         a.preview = Some(image.clone());
-                        a.cache.push_front((path, image));
+                        a.cache.push_front((path, modified, image));
                         a.cache.truncate(8);
                     }
-                    Err(e) => a.active().message = e.to_string(),
+                    Err(e) => a.active().report.message = e.to_string(),
                 }
                 cx.notify()
             });
         })
         .detach()
     }
+    fn matching(&self) -> Vec<Tool> {
+        let q = self.tab().query.to_lowercase();
+        [ExecutionModel::Map, ExecutionModel::Reduce]
+            .into_iter()
+            .flat_map(|model| {
+                self.tools
+                    .iter()
+                    .copied()
+                    .filter(move |t| t.0.model == model)
+            })
+            .filter(|t| {
+                [t.0.title.0, t.0.title.1, t.0.id]
+                    .iter()
+                    .any(|x| x.to_lowercase().contains(&q))
+            })
+            .collect()
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = e.keystroke.key.as_str();
-        let ctrl = e.keystroke.modifiers.control || e.keystroke.modifiers.platform;
-        if self.editing.is_some() {
-            if k == "escape" {
-                self.editing = None;
-                self.focus.focus(w, cx)
-            } else if k == "enter" {
-                self.apply(w, cx)
-            } else {
+        if w.has_active_dialog(cx) {
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        let ctrl = m.control || m.platform;
+        if self.preview.is_some() {
+            self.preview = None
+        } else if k == "escape" {
+            self.settings_open = false;
+            self.active().inspector.drawer = false;
+            self.focus.focus(w, cx)
+        } else if ctrl && k == "t" {
+            self.add();
+            self.focus.focus(w, cx)
+        } else if ctrl && k == "w" {
+            self.close(self.tab().id, w, cx)
+        } else if ctrl && k == "tab" {
+            self.current = (self.current + 1) % self.tabs.len();
+            self.settings_open = false;
+            self.focus.focus(w, cx)
+        } else if self.settings_open {
+            return;
+        } else if self.tab().tool().is_none() {
+            let options = self.matching();
+            if options.is_empty() {
                 return;
             }
-        } else if self.preview.is_some() {
-            self.preview = None
-        } else if ctrl {
+            let n = self.tab().highlight.min(options.len() - 1);
             match k {
-                "t" => self.add(),
-                "w" => self.close(self.tab().id, false, w, cx),
-                "tab" => self.current = (self.current + 1) % self.tabs.len(),
-                "a" => self.active().selected = (0..self.tab().rows.len()).collect(),
-                _ => return,
-            }
-        } else if self.tab().tool().is_none() {
-            let n = self.tab().highlight;
-            match k {
-                "left" | "right" => self.active().highlight = n ^ 1,
-                "up" | "down" => self.active().highlight = n ^ 2,
-                "enter" | "space" => self.choose(TOOLS[n]),
-                _ => return,
-            }
-        } else {
-            match k {
-                "delete" => {
-                    let ids = self.tab().selected.clone();
-                    self.active().remove(&ids)
+                "left" if self.focus.is_focused(w) => self.active().highlight = n.saturating_sub(1),
+                "right" if self.focus.is_focused(w) => {
+                    self.active().highlight = (n + 1).min(options.len() - 1)
                 }
-                "f5" => self.active().launch(Action::Run),
+                "up" => self.active().highlight = n.saturating_sub(2),
+                "down" => self.active().highlight = (n + 2).min(options.len() - 1),
+                "enter" | "space"
+                    if self.focus.is_focused(w)
+                        || (k == "enter"
+                            && self
+                                .tab()
+                                .inspector
+                                .inputs
+                                .get("search")
+                                .is_some_and(|s| s.focus_handle(cx).is_focused(w))) =>
+                {
+                    self.choose(options[n], cx);
+                    self.focus.focus(w, cx)
+                }
+                _ => return,
+            }
+        } else if k == "f5" {
+            self.active().launch(Action::Run)
+        } else if !self.focus.is_focused(w) {
+            return;
+        } else {
+            let t = self.active();
+            match k {
+                "a" if ctrl => t.select_all(),
+                "delete" | "backspace" => t.remove(None),
+                "up" | "down" if !t.table.visible.is_empty() => {
+                    let pos = t
+                        .table
+                        .visible
+                        .iter()
+                        .position(|&i| Some(t.inputs.files[i].id) == t.table.cursor);
+                    let next = if k == "up" {
+                        pos.unwrap_or(1).saturating_sub(1)
+                    } else {
+                        pos.map_or(0, |n| n + 1).min(t.table.visible.len() - 1)
+                    };
+                    if m.alt
+                        && let (Some(a), Some(&n)) = (t.table.cursor, t.table.visible.get(next))
+                    {
+                        t.reorder(a, t.inputs.files[n].id)
+                    }
+                    t.select(next, m.shift, false);
+                    t.table
+                        .scroll
+                        .scroll_to_item(next, gpui_kit::ScrollStrategy::Top);
+                }
                 _ => return,
             }
         }
@@ -292,30 +327,29 @@ impl Mill {
         cx.notify()
     }
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        use gpui_kit::component::theme::Theme;
-        Theme::sync_system_appearance(Some(w), cx);
-        cx.observe_window_appearance(w, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx)
-        })
-        .detach();
+        let preferences = Preferences::load();
+        preferences.theme(w, cx);
+        cx.observe_window_appearance(w, |a, w, cx| a.preferences.theme(w, cx))
+            .detach();
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                executor.timer(Duration::from_millis(60)).await;
+        let (wake, rx) = async_channel::bounded(1);
+        cx.spawn_in(w, async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
                 if this
-                    .update(cx, |a, cx| {
-                        if a.tabs.iter().any(Tab::busy) {
-                            for t in &mut a.tabs {
-                                t.poll()
-                            }
-                            a.cleanup();
-                            cx.notify()
+                    .update_in(cx, |a, w, cx| {
+                        for t in &mut a.tabs {
+                            t.poll()
                         }
+                        a.cleanup();
+                        a.import_dialog(w, cx);
                         if a.quitting && !a.tabs.iter().any(Tab::busy) {
                             cx.quit()
                         }
+                        cx.notify()
                     })
                     .is_err()
                 {
@@ -324,17 +358,28 @@ impl Mill {
             }
         })
         .detach();
-        Self {
-            tabs: vec![Tab::new(1)],
-            current: 0,
-            next: 2,
+        let mut a = Self {
+            app: ApplicationState {
+                tabs: vec![],
+                current: 0,
+                next: 1,
+                preferences,
+                tools: TOOLS,
+            },
             focus,
-            editing: None,
             quitting: false,
-            ffmpeg: None,
+            wake,
             preview: None,
             cache: VecDeque::new(),
-        }
+            settings_open: false,
+            diagnostic: None,
+            checking: false,
+            config_error: String::new(),
+            width: 320.,
+            resizing: false,
+        };
+        a.add();
+        a
     }
 }
 fn main() {
@@ -342,13 +387,13 @@ fn main() {
         .with_max_level(tracing::Level::WARN)
         .init();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1040.), px(720.)),
+                    size(px(1120.), px(760.)),
                     cx,
                 ))),
                 window_min_size: Some(size(px(790.), px(520.))),
@@ -375,135 +420,4 @@ fn main() {
             })
             .detach()
         });
-}
-
-#[cfg(all(test, feature = "test-support"))]
-mod tests {
-    use super::*;
-    use gpui_kit::test::TestWindowExt;
-    #[gpui_kit::test]
-    async fn task_navigation(cx: &mut gpui_kit::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (view, vcx) = cx.add_window_view(Mill::new);
-        vcx.run_until_parked();
-        vcx.update(|w, cx| {
-            w.render_frame(cx);
-            w.press("down", cx);
-            w.press("enter", cx);
-            view.update(cx, |a, cx| {
-                assert_eq!(a.tab().tool(), Some(Tool::Im2pdf));
-                a.active().recursive = true;
-                a.active().advanced = true;
-                cx.notify()
-            });
-            w.render_frame(cx);
-            w.press("ctrl-t", cx);
-            assert_eq!(view.read(cx).tabs.len(), 2);
-            assert!(view.read(cx).tab().tool().is_none());
-            w.press("enter", cx);
-            assert_eq!(view.read(cx).tab().tool(), Some(Tool::Vzip));
-            assert!(!view.read(cx).tab().recursive);
-            w.press("ctrl-tab", cx);
-            assert!(view.read(cx).tab().recursive);
-            w.press("ctrl-w", cx);
-            w.press("ctrl-w", cx);
-            assert_eq!(view.read(cx).tabs.len(), 1);
-            assert!(view.read(cx).tab().tool().is_none());
-        })
-    }
-    fn settle(tab: &mut Tab) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while tab.busy() {
-            tab.poll();
-            assert!(std::time::Instant::now() < deadline, "worker timed out");
-            std::thread::sleep(Duration::from_millis(4));
-        }
-    }
-
-    #[gpui_kit::test]
-    async fn virtual_list_two_batches_and_parallel_tabs(cx: &mut gpui_kit::TestAppContext) {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("测试资料");
-        std::fs::create_dir(&dir).unwrap();
-        let first = dir.join("000.png");
-        image::RgbImage::new(6, 9).save(&first).unwrap();
-        for i in 1..1000 {
-            std::fs::copy(&first, dir.join(format!("{i}.png"))).unwrap();
-        }
-        let extra = temp.path().join("append.png");
-        std::fs::copy(&first, &extra).unwrap();
-        cx.update(gpui_kit::init);
-        let (view, vcx) = cx.add_window_view(Mill::new);
-        vcx.update(|w, cx| {
-            view.update(cx, |app, cx| {
-                app.choose(Tool::Im2pdf);
-                app.active().launch(Action::Import(vec![dir]));
-                app.active().launch(Action::Import(vec![extra]));
-                settle(app.active());
-                assert_eq!(app.tab().plan.as_ref().unwrap().items.len(), 1001);
-                assert!(app.tab().inputs.files[1000].path.ends_with("append.png"));
-                cx.notify()
-            });
-            w.render_frame(cx);
-            w.press("f5", cx);
-            w.press("ctrl-t", cx);
-            view.update(cx, |app, cx| {
-                assert!(app.tabs[0].running());
-                app.choose(Tool::Im2pdf);
-                app.active().launch(Action::Import(vec![first]));
-                settle(app.active());
-                app.active().launch(Action::Run);
-                settle(app.active());
-                settle(&mut app.tabs[0]);
-                for tab in &app.tabs {
-                    assert_eq!(tab.status, Some(Status::Success), "{}", tab.message);
-                }
-                let output =
-                    |tab: &Tab| tab.rows[0].result.as_ref().unwrap().output.clone().unwrap();
-                assert_ne!(output(&app.tabs[0]), output(&app.tabs[1]));
-                cx.notify()
-            });
-            w.render_frame(cx);
-            w.press("ctrl-tab", cx);
-            w.render_frame(cx);
-            assert_eq!(view.read(cx).tab().rows.len(), 1001);
-        });
-    }
-
-    #[gpui_kit::test]
-    async fn manual_text_entry_and_cancel(cx: &mut gpui_kit::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (view, vcx) = cx.add_window_view(Mill::new);
-        vcx.update(|w, cx| {
-            view.update(cx, |app, cx| {
-                app.choose(Tool::Im2pdf);
-                app.edit(Field::Name, "文件名", String::new(), w, cx);
-                cx.notify();
-            });
-            w.render_frame(cx);
-            w.input("我的文档", cx);
-            w.press("enter", cx);
-            assert_eq!(
-                view.read(cx)
-                    .tab()
-                    .settings
-                    .as_ref()
-                    .unwrap()
-                    .output
-                    .name
-                    .as_deref(),
-                Some("我的文档")
-            );
-            view.update(cx, |app, cx| {
-                app.edit(Field::Size, "尺寸", "900".into(), w, cx);
-                cx.notify()
-            });
-            w.render_frame(cx);
-            w.press("escape", cx);
-            assert_eq!(
-                view.read(cx).tab().settings.as_ref().unwrap().size,
-                Size::Auto
-            );
-        });
-    }
 }

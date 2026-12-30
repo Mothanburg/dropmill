@@ -1549,7 +1549,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dropmill-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1559,12 +1559,13 @@ dependencies = [
  "dropmill-tools",
  "image",
  "serde_json",
+ "sys-locale",
  "tempfile",
 ]
 
 [[package]]
 name = "dropmill-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rayon",
@@ -1575,15 +1576,22 @@ dependencies = [
 
 [[package]]
 name = "dropmill-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "async-channel",
+ "dirs 6.0.0",
  "dropmill-core",
  "dropmill-media",
  "dropmill-tools",
  "gpui-kit",
+ "gpui_platform",
+ "gpui_renderer_wgpu",
  "image",
  "open",
+ "serde",
+ "serde_json",
+ "sys-locale",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -1591,18 +1599,19 @@ dependencies = [
 
 [[package]]
 name = "dropmill-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dropmill-core",
  "image",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "dropmill-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dropmill-core",
