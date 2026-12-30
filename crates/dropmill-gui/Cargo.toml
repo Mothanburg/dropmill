@@ -14,7 +14,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 async-channel = "2"
-dirs = "6"
+dirs = "7"
 dropmill-core = { path = "../dropmill-core" }
 dropmill-i18n.workspace = true
 dropmill-media = { path = "../dropmill-media" }
